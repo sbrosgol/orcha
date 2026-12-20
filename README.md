@@ -169,6 +169,22 @@ be opened and runs are only kept in memory).
 Run history keeps the last `jobs.max_runs` finished runs (default 10000,
 `0` = unlimited); older ones are pruned automatically.
 
+Each run also has a resource budget (a nested `run_job` gets its own):
+
+| Key | Default | Over the limit |
+|---|---|---|
+| `workflow.max_parallel_steps` | 8 | further `parallel: true` steps wait for a free slot |
+| `workflow.max_steps` | 500 | the run fails before any step runs |
+| `workflow.max_step_output_bytes` | 1 MiB | the step fails and its output is dropped |
+| `workflow.max_run_output_bytes` | 16 MiB | the step that would exceed it fails, output dropped |
+
+Output size is the step's output as stored (serialized JSON). A step that
+fails for size fails the run like any failure (rollback applies). Independently
+of these keys, `shell_exec` keeps at most 16 MiB of a command's output (the
+rest is discarded and the result says `"output_truncated": true`), and
+`http_request` refuses response bodies over 16 MiB, so one step can't exhaust
+the server's memory.
+
 ## Timeouts and Cancellation
 
 Each step can set `timeout_ms`, and a workflow can set a top-level `timeout_ms`

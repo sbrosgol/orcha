@@ -77,6 +77,23 @@ If `gh auth status` says not logged in, suggest `! gh auth login`, or give the
 user the `https://github.com/sbrosgol/orcha/pull/new/<branch>` link and the
 description file path.
 
+### Merging locally instead of a PR
+
+When the user asks to merge locally (e.g. `gh` is not logged in), merge in a
+separate worktree so uncommitted files in the main tree are not touched:
+
+```bash
+git worktree add <scratchpad>/devmerge dev && cd <scratchpad>/devmerge
+git merge --ff-only origin/dev
+git merge --no-ff -m "Merge <branch>: <summary>" <branch>
+[ "$(git rev-parse HEAD^{tree})" = "$(git rev-parse <branch>^{tree})" ]   # rebased branch: identical tree
+git push origin dev <branch>
+cd - && git worktree remove <scratchpad>/devmerge && git checkout dev && git merge --ff-only origin/dev
+```
+
+If the tree differs (the branch is not rebased on `dev`), build and run the
+suites on the merged tree before pushing.
+
 ## 5. After the user merges
 
 `git fetch && git checkout dev && git merge --ff-only origin/dev`, confirm the

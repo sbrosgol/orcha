@@ -95,6 +95,18 @@ namespace Orcha::Workflow {
         std::shared_ptr<Core::CircuitBreakerRegistry> circuit_breakers;
         /// Thresholds for breakers created by this engine.
         Core::CircuitBreakerConfig circuit_breaker_config;
+
+        // Per-run resource limits (workflow.* config keys). Each run, nested
+        // run_job runs included, gets its own budget.
+        /// `parallel: true` steps running at once; more wait for a free slot.
+        std::size_t max_parallel_steps = 8;
+        /// A workflow with more steps fails before any step runs.
+        std::size_t max_steps = 500;
+        /// A step whose output serializes to more bytes fails (output dropped).
+        std::size_t max_step_output_bytes = 1024 * 1024;
+        /// All step outputs of a run together (what run history stores); the
+        /// step that would exceed it fails (output dropped).
+        std::size_t max_run_output_bytes = 16 * 1024 * 1024;
     };
 
     /**

@@ -122,6 +122,14 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     engine_options.default_step_timeout = std::chrono::milliseconds(
         std::max<int64_t>(0, config.get_int("workflow.default_timeout_ms", 0)));
     engine_options.cancel = run_cancel;
+    // Per-run budgets (validated >= 1 at startup, so the casts are safe).
+    const auto limit = [&](const char* key, std::int64_t fallback) {
+        return static_cast<std::size_t>(std::max<std::int64_t>(1, config.get_int(key, fallback)));
+    };
+    engine_options.max_parallel_steps = limit("workflow.max_parallel_steps", 8);
+    engine_options.max_steps = limit("workflow.max_steps", 500);
+    engine_options.max_step_output_bytes = limit("workflow.max_step_output_bytes", 1024 * 1024);
+    engine_options.max_run_output_bytes = limit("workflow.max_run_output_bytes", 16 * 1024 * 1024);
 
     // Circuit breakers are per command and shared by every engine, so their
     // state persists across runs; workflows opt in with "circuit_breaker": true.

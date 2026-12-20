@@ -29,7 +29,8 @@ namespace Orcha::Workflow {
         NotFound,     ///< No such command registered
         Timeout,      ///< Step or workflow deadline passed
         Cancelled,    ///< The run was cancelled
-        CircuitOpen   ///< Rejected by an open circuit breaker
+        CircuitOpen,  ///< Rejected by an open circuit breaker
+        Limit         ///< Exceeded a per-run resource limit (e.g. output size)
     };
 
     /**

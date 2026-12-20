@@ -323,6 +323,25 @@ namespace Orcha::Config {
                                  "Use 0 to never wait (POST /workflow always answers 202)");
             }
 
+            // Per-run resource limits (each run, nested run_job runs included).
+            for (const char* key : {"workflow.max_parallel_steps", "workflow.max_steps",
+                                    "workflow.max_step_output_bytes", "workflow.max_run_output_bytes"}) {
+                if (auto v = config.get_int(key); v && *v < 1) {
+                    result.add_error(key, "Must be at least 1", "Raise it instead of disabling the limit");
+                }
+            }
+            if (auto parallel = config.get_int("workflow.max_parallel_steps"); parallel && *parallel > 256) {
+                result.add_warning("workflow.max_parallel_steps",
+                    "Each parallel step uses its own thread (" + std::to_string(*parallel) + " per run)",
+                    "A few dozen is usually plenty");
+            }
+            if (auto step = config.get_int("workflow.max_step_output_bytes"),
+                     run = config.get_int("workflow.max_run_output_bytes");
+                step && run && *step > *run) {
+                result.add_warning("workflow.max_step_output_bytes",
+                    "Larger than workflow.max_run_output_bytes, so a single step can't reach it");
+            }
+
             // Circuit breaker thresholds (workflows opt in with "circuit_breaker": true)
             for (const char* key : {"workflow.circuit_breaker.failure_threshold",
                                     "workflow.circuit_breaker.success_threshold"}) {

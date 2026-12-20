@@ -18,6 +18,9 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
 - Concurrency/memory changes: also run the suites under ThreadSanitizer and
   ASan+UBSan — see the `sanitizers` skill.
 - clangd shows many false errors (missing nlohmann/boost headers). Trust the build.
+- CLion may build `cmake-build-debug` at the same time (after file changes): link
+  errors about missing `lib*.a` mean two builds raced. Wait until no `ninja` is
+  running on that directory (`pgrep -f "ninja.*cmake-build-debug"`), then rebuild.
 - zsh does not word-split `$VAR`; put multi-flag compiler/curl invocations in a
   bash script or use arrays.
 
@@ -90,6 +93,13 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   installer's lifecycle `timed_mutex`. The signed message must stay identical in
   `PluginPackage::signing_message` and `scripts/orcha-plugin-sign.sh` (golden
   vector in tests/PluginUploadTests.hpp).
+- **Per-run limits** (`EngineOptions`, `workflow.max_*`): parallel steps beyond
+  `max_parallel_steps` wait for a slot (cancel/deadline aware); more than
+  `max_steps` fails the run at start; a step output over
+  `max_step_output_bytes`, or past the run's `max_run_output_bytes`, fails the
+  step (`StepFailure::Limit`, not a breaker failure) and is dropped. Plugin
+  helpers have a fixed 16 MiB backstop (`Process`, `HttpClient`): a limit can't
+  reach plugins through `ExecutionControl` without an ABI bump.
 - **Per-run state** (job stack for `run_job`, cancellation token) lives in
   `ExecutionContext`, never in `thread_local` globals. Anything that spawns a
   thread for a step must `capture()` and install a `Scope`.
@@ -159,6 +169,7 @@ upload.{enabled,public_keys,max_bytes,directory}}`,
 `admin.{enabled,auth_required,username,password,realm,credentials_file}`,
 `jobs.{db_path,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
 `workflow.{default_timeout_ms, max_concurrent_runs, max_queued_runs,
+max_parallel_steps, max_steps, max_step_output_bytes, max_run_output_bytes,
 circuit_breaker.{failure_threshold,success_threshold,reset_timeout_ms}}`.
 Document new keys in `orcha.yaml.example` and the README; validate in
 `config/ConfigValidator.hpp`.

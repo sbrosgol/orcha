@@ -49,6 +49,9 @@ public:
             result["success"]   = (ok || !check_exit);
             result["exit_code"] = run.exit_code;
             result["output"]    = run.output;
+            if (run.output_truncated) {
+                result["output_truncated"] = true;   // more than Process::kMaxCapturedOutput was written
+            }
 
             if (check_exit && !ok) {
                 result["error"] = "Command exited with code " + std::to_string(run.exit_code);

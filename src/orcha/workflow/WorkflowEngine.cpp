@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <charconv>
 #include <ranges>
+#include <condition_variable>
+#include <future>
+#include <mutex>
 
 namespace Orcha::Workflow {
 
@@ -337,12 +340,27 @@ namespace Orcha::Workflow {
         ExecutionContext::StopScope stop_scope(run_stop.get_token());
 
         WorkflowResult result;
+        // Bounded before anything runs: a workflow is only as large as allowed.
+        if (step_count > options_.max_steps) {
+            result.success = false;
+            result.error_message = "The workflow has " + std::to_string(step_count) +
+                " steps; the limit is " + std::to_string(options_.max_steps) + " (workflow.max_steps)";
+            if (logger_) logger_->warn(result.error_message);
+            return result;
+        }
         result.step_results.resize(step_count);
         // Guards result.step_results: `parallel: true` steps run concurrently
         // with the steps that follow them.
         std::mutex results_mutex;
         // Completion signal of each launched `parallel: true` step.
         std::vector<std::shared_future<void>> in_flight(step_count);
+        // Parallel steps running now (at most max_parallel_steps); guarded by
+        // slots_mutex, signalled when one finishes.
+        std::size_t parallel_running = 0;
+        std::mutex slots_mutex;
+        std::condition_variable_any slot_freed;
+        // Bytes of step output kept so far (max_run_output_bytes); results_mutex.
+        std::size_t run_output_bytes = 0;
         // For rollback: the order steps succeeded in, and the resolved
         // parameters each ran with. Guarded by results_mutex.
         std::vector<size_t> completion_order;
@@ -435,6 +453,38 @@ namespace Orcha::Workflow {
                 }
             }
 
+            // Output size limits. Measured as stored (UTF-8 replaced, as run
+            // history writes it); an oversized output is dropped, never kept
+            // in memory or passed on through placeholders.
+            if (!step_result.output.is_null()) {
+                const auto bytes = step_result.output.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace).size();
+                std::string over;
+                {
+                    std::lock_guard lock(results_mutex);
+                    if (bytes > options_.max_step_output_bytes) {
+                        over = "output is " + std::to_string(bytes) + " bytes; the limit is " +
+                               std::to_string(options_.max_step_output_bytes) + " (workflow.max_step_output_bytes)";
+                    } else if (run_output_bytes + bytes > options_.max_run_output_bytes) {
+                        over = "the run's step outputs would total " + std::to_string(run_output_bytes + bytes) +
+                               " bytes; the limit is " + std::to_string(options_.max_run_output_bytes) +
+                               " (workflow.max_run_output_bytes)";
+                    } else {
+                        run_output_bytes += bytes;
+                    }
+                }
+                if (!over.empty()) {
+                    step_result.output = nullptr;
+                    if (step_result.success) {
+                        step_result.success = false;
+                        step_result.failure = StepFailure::Limit;
+                        step_result.error_message = "Step failed: its " + over;
+                    } else {
+                        step_result.error_message += (step_result.error_message.empty() ? "" : "; ") +
+                                                     std::string("its output was dropped: ") + over;
+                    }
+                }
+            }
+
             // Only outcomes that say something about the command's health
             // move its breaker; everything else releases the admission.
             if (breaker) {
@@ -474,9 +524,32 @@ namespace Orcha::Workflow {
                 log_step_start(step, static_cast<int>(i));
 
                 if (step.parallel) {
+                    // Wait for a free slot (max_parallel_steps), but not past
+                    // a cancel or the run's deadline: the step then runs here
+                    // and records the cancel/timeout itself, starting no thread.
+                    bool have_slot = false;
+                    {
+                        std::unique_lock lock(slots_mutex);
+                        const auto free = [&] { return parallel_running < options_.max_parallel_steps; };
+                        have_slot = run_deadline
+                            ? slot_freed.wait_until(lock, run_stop.get_token(), *run_deadline, free)
+                            : slot_freed.wait(lock, run_stop.get_token(), free);
+                        if (have_slot) ++parallel_running;
+                    }
+                    if (!have_slot) {
+                        (void)run_step(i);
+                        continue;
+                    }
                     // in_flight is pre-sized and only element i is written
                     // here; tasks read elements < i, so there is no race.
-                    in_flight[i] = std::async(std::launch::async, [run_step, context, i] {
+                    in_flight[i] = std::async(std::launch::async,
+                                              [run_step, context, i, &parallel_running, &slots_mutex, &slot_freed] {
+                        // The slot is released however the step ends; the
+                        // frame outlives the task (wait_all() before return).
+                        struct Release {
+                            std::size_t& running; std::mutex& m; std::condition_variable_any& cv;
+                            ~Release() { { std::lock_guard l(m); --running; } cv.notify_all(); }
+                        } release{parallel_running, slots_mutex, slot_freed};
                         ExecutionContext::Scope scope(context);
                         (void)run_step(i);
                     }).share();
