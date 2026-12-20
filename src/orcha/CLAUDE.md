@@ -157,7 +157,10 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `IStepHost::secret()` returns listed ones only. The server's own files
   (secret, db, admin account, `orcha.yaml`) are never secrets, even via a
   symlink, and `ORCHA_*` variables never are; callers get no paths (the log
-  does). Anyone who can submit a workflow can read every secret (documented).
+  does). Only stored jobs may declare `secrets` (user decision): `POST
+  /workflow` answers 400, and `JobService::execute` fails an ad-hoc run
+  that declares them (`kSecretsNeedStoredJob`); admins can read every secret
+  through a job (documented).
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is

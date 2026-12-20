@@ -88,6 +88,11 @@ namespace Orcha::Jobs {
             try {
                 auto def = Workflow::WorkflowDefinition::from_json(definition);
                 if (def.name.empty()) def.name = name;
+                // Ad-hoc runs never get server secrets, however they were
+                // submitted (POST /workflow refuses them up front).
+                if (def.declares_secrets && !run.job_id) {
+                    throw std::invalid_argument(Workflow::kSecretsNeedStoredJob);
+                }
                 auto engine = engine_factory_();
                 Workflow::ExecutionContext::RunIdScope run_scope(run.id);
                 // The real values (sensitive ones included) come in memory

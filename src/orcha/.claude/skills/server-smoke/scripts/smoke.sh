@@ -196,21 +196,34 @@ start ORCHA_LOGGING_LEVEL=debug && {
   stop
 }
 
-echo "== secrets provider: files and env, masked, missing fails before any step"
+echo "== secrets provider: stored jobs only, files and env, masked, missing fails before any step"
 W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/vault"
 printf 'F1leS3cretVal\n' > "$W/vault/db"
 ln -s ../orcha-jobs.db.key "$W/vault/leak"   # the server secret, linked in
-start_in "$W" ORCHA_SECRETS_DIRECTORY=./vault ORCHA_SECRETS_ENV_PREFIX=SMOKESEC_ SMOKESEC_API_KEY=Env1S3cretVal && {
+start_in "$W" ORCHA_ADMIN_PASSWORD=smoke-pw ORCHA_SECRETS_DIRECTORY=./vault ORCHA_SECRETS_ENV_PREFIX=SMOKESEC_ SMOKESEC_API_KEY=Env1S3cretVal && {
   jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
-  sbody='{"secrets":["db","api_key"],"steps":[{"command":"shell_exec","params":{"cmd":"echo db={{secrets.db}} key={{secrets.api_key}}"}}]}'
-  sres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$sbody" "$URL/workflow")
-  check "secrets run succeeded" success "$(echo "$sres" | jq_ 'd["status"]')"
+  sapi() { curl -s --max-time 10 -u admin:smoke-pw -H 'Content-Type: application/json' "$@"; }
+  # Save a job with this definition, run it, wait for the run; prints the run.
+  srun() {
+    local job rid st i
+    job=$(sapi -d "{\"name\":\"$1\",\"definition\":$2}" "$URL/api/jobs" | jq_ 'd.get("id","")')
+    rid=$(sapi -X POST "$URL/api/jobs/$job/run" | jq_ 'd.get("id","")')
+    for i in $(seq 1 100); do
+      st=$(sapi "$URL/api/runs/$rid" | jq_ 'd["status"]')
+      case "$st" in success|failed|cancelled) break;; esac; sleep 0.1
+    done
+    sapi "$URL/api/runs/$rid"
+  }
+  sdef='{"secrets":["db","api_key"],"steps":[{"command":"shell_exec","params":{"cmd":"echo db={{secrets.db}} key={{secrets.api_key}}"}}]}'
+  check "POST /workflow with secrets -> 400" 400 "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' -d "$sdef" "$URL/workflow")"
+  sres=$(srun s-ok "$sdef")
+  check "secrets job run succeeded" success "$(echo "$sres" | jq_ 'd["status"]')"
   check "file and env values masked" "db=*** key=***" "$(echo "$sres" | jq_ 'd["result"][0]["output"]["output"].strip()')"
   check "response never holds a secret" no "$(echo "$sres" | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
-  mres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d '{"secrets":["nope"],"steps":[{"command":"shell_exec","params":{"cmd":"touch ran"}}]}' "$URL/workflow")
+  mres=$(srun s-missing '{"secrets":["nope"],"steps":[{"command":"shell_exec","params":{"cmd":"touch ran"}}]}')
   check "missing secret fails the run" failed "$(echo "$mres" | jq_ 'd["status"]')"
   check "no step ran" no "$([ -e "$W/ran" ] && echo yes || echo no)"
-  lres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d '{"secrets":["leak"],"steps":[{"command":"shell_exec","params":{"cmd":"echo {{secrets.leak}}"}}]}' "$URL/workflow")
+  lres=$(srun s-leak '{"secrets":["leak"],"steps":[{"command":"shell_exec","params":{"cmd":"echo {{secrets.leak}}"}}]}')
   check "server secret refused as a workflow secret" "Secret 'leak' cannot be used: it is a file the server itself uses, which workflows may not read" "$(echo "$lres" | jq_ 'd["error"]')"
   sleep 0.3
   check "database never holds a secret" no "$(sqlite3 "$W/orcha-jobs.db" .dump | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"

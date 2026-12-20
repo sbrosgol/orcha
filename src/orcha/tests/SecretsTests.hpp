@@ -293,6 +293,52 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_secret_nested_run_job\n";
     }
 
+    // User decision: only stored jobs may declare secrets.
+    inline void test_secrets_stored_jobs_only() {
+        resilience::Fixture fx;
+        auto spy = std::make_shared<sens::SpyCommand>();
+        ORCHA_ASSERT(fx.registry->register_command(spy));
+        secrets_t::SecretDir dir;
+        dir.write("db", secrets_t::kValue);
+        Workflow::EngineOptions options;
+        options.secrets = std::make_shared<Core::DirectorySecretProvider>(dir.path);
+        auto store = std::make_shared<Jobs::SqliteJobStore>(":memory:");
+        auto registry = fx.registry;
+        auto service = std::make_shared<Jobs::JobService>(store, [registry, options] {
+            return std::make_shared<Workflow::WorkflowEngine>(registry, std::make_shared<Workflow::SyncStepExecutor>(),
+                                                              nullptr, options);
+        });
+        auto runs = std::make_shared<Jobs::RunQueue>(service, Jobs::RunQueue::Options{1, 8});
+        const Json def{{"secrets", {"db"}}, {"steps", Json::array({sens::spy({{"t", "{{secrets.db}}"}})})}};
+
+        // POST /workflow: 400, nothing queued or run.
+        Agent::Routes::WorkflowRoute route(runs);
+        auto resp = route.handle(resilience::json_request("POST", "/workflow", def));
+        ORCHA_ASSERT_EQ(resp.status, Agent::status::BadRequest);
+        ORCHA_ASSERT(resp.body.find("can only be declared by a stored job") != std::string::npos);
+        ORCHA_ASSERT(store->list_runs(std::nullopt, 10).empty());
+
+        // An ad-hoc run that reaches the service anyway fails before any step.
+        Jobs::RunRecord adhoc;
+        adhoc.trigger = "api";
+        ORCHA_ASSERT(store->insert_run(adhoc));
+        auto failed = service->execute(adhoc, def);
+        ORCHA_ASSERT_EQ(failed.status, std::string(Jobs::run_status::Failed));
+        ORCHA_ASSERT_EQ(failed.error, std::string(Workflow::kSecretsNeedStoredJob));
+        ORCHA_ASSERT(spy->seen.empty());
+
+        // The same definition as a stored job runs, with the value.
+        Jobs::JobDefinition job;
+        job.name = "uses-secret";
+        job.definition = def;
+        ORCHA_ASSERT(store->create_job(job));
+        auto ok = service->run_job(job.id, "manual");
+        ORCHA_ASSERT(ok && ok->status == "success");
+        ORCHA_ASSERT_EQ(spy->seen.back().at("t"), Json(secrets_t::kValue));
+        runs->stop();
+        std::cout << "[PASS] test_secrets_stored_jobs_only\n";
+    }
+
     inline void test_secret_config_validation() {
         secrets_t::SecretDir dir;
         const auto check = [](const std::string& yaml) {
@@ -326,6 +372,7 @@ namespace Orcha::Tests {
         test_secret_parsing();
         test_secret_runs();
         test_secret_nested_run_job();
+        test_secrets_stored_jobs_only();
         test_secret_config_validation();
     }
 

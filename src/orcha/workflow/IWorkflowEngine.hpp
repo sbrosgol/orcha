@@ -316,6 +316,12 @@ namespace Orcha::Workflow {
     inline constexpr std::string_view kRedacted = "***";
     /// Shorter secrets are redacted in inputs but not masked inside text
     /// (masking "a" would garble every output).
+    /// Server secrets are for stored jobs only (user decision): an ad-hoc
+    /// definition (POST /workflow) that declares "secrets" is refused.
+    inline constexpr const char* kSecretsNeedStoredJob =
+        "\"secrets\" can only be declared by a stored job: save the workflow as a job "
+        "(POST /api/jobs, admin) and run that";
+
     inline constexpr std::size_t kMinMaskedSecretLength = 4;
 
     /// The values of @p definition's sensitive inputs in @p bound (bound
