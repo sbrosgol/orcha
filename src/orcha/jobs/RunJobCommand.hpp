@@ -98,6 +98,11 @@ namespace Orcha::Jobs {
             if (!run) {
                 throw std::runtime_error("run_job: job '" + ref + "' could not be run");
             }
+            // The nested run stops with this step (through the run's token,
+            // which the engine propagates): it ended because of the stop.
+            if (run->status == "cancelled") {
+                control.note_stop_observed();
+            }
             if (run->status != "success") {
                 throw std::runtime_error(
                     "run_job: sub-job '" + job->name + "' failed: " + run->error);

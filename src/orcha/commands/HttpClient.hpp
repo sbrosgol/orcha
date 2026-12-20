@@ -57,6 +57,16 @@ namespace Orcha::Http {
     /// plugin code without a plugin ABI change).
     inline constexpr std::size_t kMaxResponseBody = 16 * 1024 * 1024;
 
+    /// The request was stopped through Request::stop.
+    struct Cancelled : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
+    /// The response body was larger than Request::max_body_bytes.
+    struct BodyTooLarge : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
     struct Request {
         std::string method = "GET";
         std::string url;
@@ -173,7 +183,7 @@ namespace Orcha::Http {
 
             switch (abort) {
                 case Abort::Cancelled:
-                    throw std::runtime_error(std::string("HTTP request cancelled during ") + what);
+                    throw Cancelled(std::string("HTTP request cancelled during ") + what);
                 case Abort::Deadline:
                     throw std::runtime_error(std::string("HTTP request timed out during ") + what);
                 case Abort::Inactivity:
@@ -183,7 +193,7 @@ namespace Orcha::Http {
                     break;
             }
             if (result == http::error::body_limit) {
-                throw std::runtime_error("HTTP response body is larger than " +
+                throw BodyTooLarge("HTTP response body is larger than " +
                                          std::to_string(req.max_body_bytes) + " bytes");
             }
             if (result) {

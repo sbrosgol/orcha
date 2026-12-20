@@ -6,6 +6,7 @@
 #include "WorkflowEngine.hpp"
 #include "../core/Json.hpp"
 #include "ExecutionContext.hpp"
+#include "IdempotencyKey.hpp"
 #include "../utils/YamlJson.hpp"
 #include <fstream>
 #include <iterator>
@@ -17,6 +18,8 @@
 #include <future>
 #include <mutex>
 #include <random>
+#include <cstdint>
+#include <cstdio>
 
 namespace Orcha::Workflow {
 
@@ -108,6 +111,49 @@ namespace Orcha::Workflow {
     }
 
     namespace {
+        std::string utf8_prefix(const std::string& s, std::size_t max);
+
+        /// The engine's services for one command call (IStepHost version 1).
+        /// Callable from the command's helper threads (it keeps no state).
+        class EngineStepHost final : public Core::IStepHost {
+        public:
+            EngineStepHost(std::string command, size_t step, std::shared_ptr<Utils::ILogger> logger)
+                : command_(std::move(command)), step_(step), logger_(std::move(logger)) {}
+            [[nodiscard]] int version() const noexcept override { return kVersion; }
+            void report_progress(const Orcha::Json& progress) const override {
+                if (logger_) {
+                    logger_->debug("Step " + std::to_string(step_ + 1) + " (" + command_ + ") progress: " +
+                                   utf8_prefix(progress.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace), 512));
+                }
+            }
+            void heartbeat() const override {}
+            [[nodiscard]] std::optional<std::string> config(std::string_view) const override { return std::nullopt; }
+            [[nodiscard]] std::optional<std::string> secret(std::string_view) const override { return std::nullopt; }
+        private:
+            std::string command_;
+            size_t step_;
+            std::shared_ptr<Utils::ILogger> logger_;
+        };
+
+        /// 32 hex digits, for runs that are not stored.
+        std::string random_run_id() {
+            static std::mutex mutex;
+            static std::mt19937_64 rng = [] {
+                try {
+                    return std::mt19937_64{(static_cast<std::uint64_t>(std::random_device{}()) << 32) ^
+                                           std::random_device{}()};
+                } catch (...) {
+                    return std::mt19937_64{static_cast<std::uint64_t>(
+                        std::chrono::steady_clock::now().time_since_epoch().count())};
+                }
+            }();
+            std::lock_guard lock(mutex);
+            char buf[33];
+            std::snprintf(buf, sizeof buf, "%016llx%016llx",
+                          static_cast<unsigned long long>(rng()), static_cast<unsigned long long>(rng()));
+            return buf;
+        }
+
         /// At most @p max bytes of @p s, never splitting a UTF-8 sequence.
         std::string utf8_prefix(const std::string& s, std::size_t max) {
             std::size_t n = std::min(s.size(), max);
@@ -525,6 +571,11 @@ namespace Orcha::Workflow {
         const size_t step_count = definition.steps.size();
         const auto deps = step_dependencies(definition);
 
+        // Run id behind each step's idempotency key: the stored run's id, or
+        // a fresh one for a run that is not stored (CLI).
+        const std::string key_run_id = ExecutionContext::run_id().empty()
+            ? random_run_id() : ExecutionContext::run_id();
+
         // Whole-run deadline, if the workflow sets timeout_ms.
         const auto started = Clock::now();
         const std::optional<milliseconds> run_limit =
@@ -590,6 +641,10 @@ namespace Orcha::Workflow {
         // The step whose failure ended the run (the first to fail, in time);
         // guarded by results_mutex.
         std::optional<size_t> first_failure;
+        // Whether an outside cancel (user, shutdown, parent) had already come
+        // when first_failure was recorded: then the run was cancelled, even if
+        // that step failed on its own. Guarded by results_mutex.
+        bool cancel_came_first = false;
         const auto context = ExecutionContext::capture();
 
         // The failed step that stopped the run, unless the cancel came from
@@ -619,7 +674,8 @@ namespace Orcha::Workflow {
             bool invoked = false;                  // the command was called
             std::size_t counted_output_bytes = 0;  // added to run_output_bytes
         };
-        auto run_attempt = [&](size_t i, int attempt, std::optional<Orcha::Json>& resolved_params) -> Attempt {
+        auto run_attempt = [&](size_t i, int attempt, std::optional<Orcha::Json>& resolved_params,
+                               const std::string& key) -> Attempt {
             const auto& step = definition.steps[i];
             Attempt a;
             WorkflowStepResult& step_result = a.result;
@@ -680,7 +736,10 @@ namespace Orcha::Workflow {
                         : "; a recovery probe is in progress");
                 breaker = nullptr;   // nothing was admitted, nothing to record
             } else {
-                const Core::ExecutionControl control(run_stop.get_token(), deadline);
+                const EngineStepHost host(step.command_name, i, logger_);
+                const Core::ExecutionControl control(run_stop.get_token(), deadline, attempt,
+                                                 key,
+                                                 options_.max_step_output_bytes, &host);
                 // Whether the stop came before the command returned: only
                 // then is its failure the cancel's doing. A step that failed
                 // on its own a moment after a sibling keeps its own failure
@@ -710,7 +769,7 @@ namespace Orcha::Workflow {
                     step_result.error_message = timeout_message();
                     step_result.failure = StepFailure::Timeout;
                     own_deadline_timed_out = !run_deadline_binds;
-                } else if (!step_result.success && stopped_before_return) {
+                } else if (!step_result.success && stopped_before_return && control.stop_may_have_been_seen()) {
                     step_result.failure = StepFailure::Cancelled;
                     step_result.error_message = cancel_message(step_result.error_message);
                 }
@@ -722,6 +781,14 @@ namespace Orcha::Workflow {
                                                               : step_result.output.end();
                 step_result.output.is_object() && it != step_result.output.end() && *it == false) {
                 a.plugin_says_final = true;
+            }
+            // A plugin that stopped because its output would pass the step's
+            // limit (control.max_output_bytes()) says so: a Limit failure,
+            // like an oversized output, not a breaker failure, never retried.
+            if (!step_result.success && step_result.failure == StepFailure::Command &&
+                step_result.output.is_object() && step_result.output.contains("output_limit_exceeded") &&
+                step_result.output.at("output_limit_exceeded") == true) {
+                step_result.failure = StepFailure::Limit;
             }
 
             // Output size limits. Measured as stored (UTF-8 replaced, as run
@@ -800,12 +867,15 @@ namespace Orcha::Workflow {
 
             const auto& step = definition.steps[i];
             std::optional<Orcha::Json> resolved_params;   // resolved once, for every attempt
+            // The same for every attempt; computed before any breaker admission
+            // (an exception here must not leave an admission open).
+            const std::string key = step_key(key_run_id, i, definition.steps[i].command_name, "execute");
             std::vector<FailedAttempt> failed_attempts;   // every command attempt but the last
             int invoked = 0;
             Attempt a;
             for (int attempt = 1;; ++attempt) {
                 const auto attempt_started = Clock::now();
-                a = run_attempt(i, attempt, resolved_params);
+                a = run_attempt(i, attempt, resolved_params, key);
                 if (a.invoked) ++invoked;
                 if (!step.retry || !a.invoked || !should_retry(*step.retry, a, attempt)) break;
 
@@ -885,6 +955,7 @@ namespace Orcha::Workflow {
                     completion_order.push_back(i);
                 } else if (!first_failure && !step_result.skipped) {
                     first_failure = i;
+                    cancel_came_first = cancelled_from_outside();
                     stop_the_rest = true;
                 }
             }
@@ -914,6 +985,7 @@ namespace Orcha::Workflow {
                 }
                 if (!first_failure) {
                     first_failure = i;
+                    cancel_came_first = cancelled_from_outside();
                     stop_the_rest = true;
                 }
             }
@@ -1021,13 +1093,15 @@ namespace Orcha::Workflow {
                 : std::string("Cancelled");
             // Cancelled only if the cancel came first: a run that failed and
             // was cancelled afterwards (say, while siblings stopped) failed.
-            result.cancelled = !first_failure ||
+            // A step's own failure after a user cancel keeps its error (and
+            // breaker effect), but the run was cancelled.
+            result.cancelled = !first_failure || cancel_came_first ||
                                result.step_results[*first_failure].failure == StepFailure::Cancelled;
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.
                 roll_back(definition, result, completion_order, executed_params,
-                          options_.cancel.stop_requested());
+                          options_.cancel.stop_requested(), key_run_id);
             }
         }
 
@@ -1038,7 +1112,8 @@ namespace Orcha::Workflow {
                                    WorkflowResult& result,
                                    const std::vector<size_t>& completion_order,
                                    const std::vector<Orcha::Json>& executed_params,
-                                   bool shutting_down) {
+                                   bool shutting_down,
+                                   const std::string& key_run_id) {
         if (logger_) {
             logger_->info(shutting_down
                 ? "Server shutting down; skipping rollback of " +
@@ -1064,7 +1139,13 @@ namespace Orcha::Workflow {
                 rollback.status = StepRollback::Status::NotSupported;
             } else {
                 try {
-                    cmd->rollback(executed_params[*it]);
+                    const EngineStepHost host(step_result.command_name, *it, logger_);
+                    const Core::ExecutionControl control(options_.cancel, std::nullopt,
+                                                         std::max(1, step_result.attempts),
+                                                         step_key(key_run_id, *it, step_result.command_name,
+                                                                  "rollback"),
+                                                         options_.max_step_output_bytes, &host);
+                    cmd->rollback_with_control(executed_params[*it], step_result.output, control);
                     rollback.status = StepRollback::Status::RolledBack;
                 } catch (const std::exception& ex) {
                     rollback.status = StepRollback::Status::Failed;
@@ -1157,6 +1238,20 @@ namespace Orcha::Workflow {
         result.name = step.name.value_or("");  // enables {{steps.<name>.output}} refs
 
         return result;
+    }
+
+    std::string WorkflowEngine::step_key(const std::string& key_run_id, size_t index,
+                                         const std::string& command, std::string_view purpose) const {
+        static const std::string process_secret = random_idempotency_secret();
+        const std::string& secret = options_.idempotency_secret.empty() ? process_secret
+                                                                       : options_.idempotency_secret;
+        std::string key = idempotency_key(secret, key_run_id, std::to_string(index + 1), command, purpose);
+        if (logger_) {
+            // The only place a key can be traced back to its run and step.
+            logger_->debug("Idempotency key " + key + " = run " + key_run_id + " step " +
+                           std::to_string(index + 1) + " (" + command + ", " + std::string(purpose) + ")");
+        }
+        return key;
     }
 
     void WorkflowEngine::log_step_start(const WorkflowStep& step, int index) {

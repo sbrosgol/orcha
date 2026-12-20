@@ -53,7 +53,7 @@ public:
             result["exit_code"] = run.exit_code;
             result["output"]    = run.output;
             if (run.output_truncated) {
-                result["output_truncated"] = true;   // more than Process::kMaxCapturedOutput was written
+                result["output_truncated"] = true;   // more than the step may return (control.output_cap) was written
             }
 
             if (check_exit && !ok) {

@@ -371,16 +371,20 @@ namespace Orcha::Core {
 
     std::optional<PluginInstaller::Existing> PluginInstaller::find_existing(const std::string& name) const {
         const auto src = sources();
-        // Versions as declared ("" when none), for comparisons and messages.
-        if (auto meta = manager_->get_plugin_metadata(name)) {
-            meta->version = declared_version(*meta);
-            return Existing{*meta, true, src.is_uploaded(*meta)};
-        }
+        const bool loaded = manager_->get_plugin_metadata(name).has_value();
+        // What is installed comes from disk, not from what is loaded: after a
+        // fallback the bundled build runs, but the (incompatible) upload is
+        // what this install replaces, backs up and removes.
         for (auto& entry : src.scan(*discovery_)) {
             if (entry.meta.name == name) {
+                // Versions as declared ("" when none), for comparisons and messages.
                 entry.meta.version = declared_version(entry.meta);
-                return Existing{std::move(entry.meta), false, entry.uploaded};
+                return Existing{std::move(entry.meta), loaded, entry.uploaded};
             }
+        }
+        if (auto meta = manager_->get_plugin_metadata(name)) {   // loaded from elsewhere
+            meta->version = declared_version(*meta);
+            return Existing{*meta, true, src.is_uploaded(*meta)};
         }
         return std::nullopt;
     }
@@ -799,7 +803,9 @@ namespace Orcha::Core {
             if (journaled) fs::remove(journal, ec);
             fs::remove_all(backup, ec);
             if (!was_loaded) return true;
-            return manager_->try_load_plugin(old_lib).is_ok();
+            // As it was: the restored upload, or its bundled build if that
+            // upload does not fit.
+            return manager_->load_effective(staged->name, sources()).is_ok();
         };
 
         std::string failure;

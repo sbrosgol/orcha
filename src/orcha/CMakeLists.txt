@@ -93,8 +93,11 @@ add_library(workflow STATIC
         workflow/WorkflowEngine.cpp
         workflow/WorkflowEngine.hpp
         workflow/IWorkflowEngine.hpp
+        workflow/IdempotencyKey.cpp
+        workflow/IdempotencyKey.hpp
 )
-target_link_libraries(workflow PUBLIC core utils logger PRIVATE yaml_json)
+# OpenSSL: HMAC for step idempotency keys (IdempotencyKey.hpp does not include it).
+target_link_libraries(workflow PUBLIC core utils logger PRIVATE yaml_json OpenSSL::Crypto)
 
 # Jobs persistence (SQLite-backed job/run store + execution service)
 add_library(jobs STATIC
@@ -233,6 +236,15 @@ add_dependencies(test_new_features orcha_test_legacy_plugin)
 target_compile_definitions(test_new_features PRIVATE
         ORCHA_TEST_LEGACY_PLUGIN_PATH="$<TARGET_FILE:orcha_test_legacy_plugin>")
 
+# Same plugin with the current ABI version but another build fingerprint
+# (standard library / language mode / JSON library); the registry must refuse it.
+add_library(orcha_test_foreign_plugin MODULE tests/plugins/SlowTestPlugin.cpp)
+target_link_libraries(orcha_test_foreign_plugin PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(orcha_test_foreign_plugin PRIVATE ORCHA_TEST_FOREIGN_FINGERPRINT)
+add_dependencies(test_new_features orcha_test_foreign_plugin)
+target_compile_definitions(test_new_features PRIVATE
+        ORCHA_TEST_FOREIGN_PLUGIN_PATH="$<TARGET_FILE:orcha_test_foreign_plugin>")
+
 # Same plugin, but its command is always "echo" whatever it is named: a plugin
 # claiming a command it was not named (or signed) for; the loader must refuse it.
 add_library(orcha_test_impostor_plugin MODULE tests/plugins/SlowTestPlugin.cpp)
@@ -253,6 +265,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(orcha_test_slow_plugin PRIVATE -fno-sanitize=address)
     target_compile_options(orcha_test_legacy_plugin PRIVATE -fno-sanitize=address)
     target_compile_options(orcha_test_impostor_plugin PRIVATE -fno-sanitize=address)
+    target_compile_options(orcha_test_foreign_plugin PRIVATE -fno-sanitize=address)
 endif()
 
 # Timeout/cancellation tests drive the real shell_exec and http_request plugins.

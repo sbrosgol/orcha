@@ -242,8 +242,55 @@ out, but only when it eventually returns.
 **Plugin authors:** override `ICommand::execute_with_control(params, control)`
 and poll `control.should_stop()` (or use `control.remaining()`) in anything
 that blocks. Every plugin must also expand `ORCHA_PLUGIN_ABI_EXPORT()` once;
-plugins built against an older `core/ICommand.hpp` are refused at load time
-and must be rebuilt.
+plugins built against an older `core/ICommand.hpp`, or with a different
+toolchain than the server, are refused at load time and must be rebuilt. The
+toolchain check (the plugin's build fingerprint) compares the standard
+library's major version and its layout switches (libc++ ABI namespace,
+libstdc++ dual ABI and debug mode), C++20 or later, and nlohmann/json's major
+version and ABI tags (`JSON_DIAGNOSTICS` etc.): a compiler patch update keeps
+plugins loading. If an uploaded plugin that overrides a bundled one does not
+fit (say, after a server upgrade), the server logs a warning and loads the
+bundled plugin instead (also on admin "enable"), and `/api/plugins` shows
+`incompatible_upload` (its version and why) until a rebuilt upload is
+installed, which replaces the old one.
+
+**Plugin ABI 3** (this release; plugins built for ABI 2 must be rebuilt) gives
+commands more in their `ExecutionControl`:
+
+- `attempt()` (1, then 2.. when a step with `retry` runs again) and
+  `idempotency_key()`, the same for every attempt of one step of one run, and
+  across restarts; the rollback gets a different one. Pass it on, e.g. as an
+  `Idempotency-Key` header, so a retried call takes effect once. The key is
+  opaque (`orcha-` and 32 letters/digits, at most 64 characters; don't parse
+  it): an HMAC of the run, the step and the command under a server secret
+  kept in `<jobs.db_path>.key` (created when the server first starts, mode
+  0600). Back it up and move it with the database: without it, keys change
+  for runs resumed later. The debug log maps each key to its run and step.
+- `max_output_bytes()`, the step's output limit; `shell_exec` and
+  `http_request` stop keeping output there instead of at 16 MiB. A plugin
+  that stops because of it returns `"output_limit_exceeded": true` with its
+  failure, which then counts like an oversized output (not retried, not a
+  circuit breaker failure).
+- A failure counts as caused by a cancel only if the command saw the stop
+  (`should_stop()`/`stop_requested()` returned true, on the control or a copy
+  of it, or it used `stop_token()`); otherwise the command's own error is
+  kept and counts against its circuit breaker. A run cancelled before its
+  first failure is still reported `cancelled`.
+
+- `host()`: the engine's services for the call (`core/IStepHost.hpp`):
+  `report_progress(json)`, `heartbeat()`, and per-plugin `config(key)` /
+  `secret(name)` (none are defined yet). It grows by `version()`, not by ABI
+  bumps; check `version()` before calling anything newer.
+
+Rollback calls `rollback_with_control(params, output, control)`, which also
+gets the step's output; its default calls `rollback(params)`. A command
+declares in `metadata()` whether repeating it is safe (`idempotency`:
+unknown, idempotent, or keyed if it passes the key on; shown in
+`/api/plugins`) and can carry `extensions`; `query_extension(id)` returns
+optional interfaces later features add. These make room for durable
+execution and AI activities without another ABI change. Output keys the
+engine reads or reserves: `success`, `error`, `retryable`,
+`output_limit_exceeded`, and (reserved) `retry_after_ms`, `usage`, `suspend`.
 
 ### Retries
 
@@ -288,7 +335,8 @@ failure or a cancel during the wait cancels the step. A `run_job` step that is
 retried starts a new nested run per attempt.
 
 A command may run more than once (a timed-out attempt may still have done its
-work), so retry only steps that are safe to repeat.
+work), so retry only steps that are safe to repeat, or whose command uses the
+idempotency key it is given (see "Plugin ABI 3" above).
 
 ## Rollback and Circuit Breaking
 
@@ -307,8 +355,9 @@ Both are opt-in per workflow:
 
 **`rollback`** (`none` | `reverse` | `best_effort`, default `none`): when the run
 fails (a step fails or times out) or is cancelled, the steps that completed are rolled back in
-reverse completion order. Each command's `rollback(params)` receives the
-parameters the step actually ran with (placeholders resolved). `reverse` stops
+reverse completion order. Each command's rollback receives the parameters the
+step actually ran with (placeholders resolved) and, since plugin ABI 3, the
+step's output. `reverse` stops
 at the first rollback that fails; `best_effort` continues. Commands whose
 metadata does not set `supports_rollback` are reported as `not_supported`. If
 the run is stopped by a server *shutdown*, rollback is skipped. Each step result in the

@@ -69,6 +69,7 @@ namespace Orcha::Jobs {
                 auto def = Workflow::WorkflowDefinition::from_json(definition);
                 if (def.name.empty()) def.name = name;
                 auto engine = engine_factory_();
+                Workflow::ExecutionContext::RunIdScope run_scope(run.id);
                 auto result = engine->execute(def);
 
                 run.status = result.success ? run_status::Success

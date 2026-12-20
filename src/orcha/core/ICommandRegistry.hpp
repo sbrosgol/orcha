@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include "Result.hpp"
@@ -15,6 +16,17 @@ namespace Orcha::Core {
 
     // Forward declaration
     class ICommand;
+
+    /// Prefixes of try_load_command_library() refusals for a plugin built
+    /// for another plugin ABI version or toolchain (fingerprint).
+    inline constexpr std::string_view kAbiVersionRefusal = "was built for plugin ABI ";
+    inline constexpr std::string_view kAbiFingerprintRefusal = "was built with ";
+
+    /// Whether a load error says the plugin was built for another ABI.
+    [[nodiscard]] inline bool is_plugin_abi_mismatch(std::string_view load_error) {
+        return load_error.find(kAbiVersionRefusal) != std::string_view::npos ||
+               load_error.find(kAbiFingerprintRefusal) != std::string_view::npos;
+    }
 
     /**
      * @interface ICommandRegistry

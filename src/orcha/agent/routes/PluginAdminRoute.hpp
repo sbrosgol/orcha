@@ -20,6 +20,7 @@
 #include "../../core/PluginInstaller.hpp"
 #include "../../utils/ILogger.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <mutex>
@@ -224,21 +225,18 @@ namespace Orcha::Agent::Routes {
                 message = ok ? "Disabled " + name
                              : "Disable failed; plugin not loaded: " + name;
             } else if (action == "enable") {
-                // Resolve the library path from disk (manager has no record
-                // of unloaded plugins).
-                std::filesystem::path lib_path;
-                for (const auto& entry : sources().scan(*discovery_)) {
-                    if (entry.meta.name == name) {
-                        lib_path = entry.meta.library_path;
-                        break;
-                    }
-                }
-                if (lib_path.empty()) {
+                // Resolve the plugin from disk (manager has no record of
+                // unloaded plugins), as startup does: an upload that does
+                // not fit gives way to the bundled plugin.
+                const auto src = sources();
+                const auto on_disk = src.scan(*discovery_);
+                if (std::none_of(on_disk.begin(), on_disk.end(),
+                                 [&](const auto& e) { return e.meta.name == name; })) {
                     return reply_error(status::NotFound,
                                        "No available plugin named: " + name);
                 }
                 if (denylist_) denylist_->remove(name); // clear persisted disable
-                ok = manager_->load_plugin(lib_path);
+                ok = manager_->load_effective(name, src).is_ok();
                 message = ok ? "Enabled " + name
                              : "Enable failed (already loaded or load error): " + name;
             } else {
@@ -282,6 +280,10 @@ namespace Orcha::Agent::Routes {
                     obj["overrides"] = {{"version", entry.overrides->version},
                                         {"library_path", entry.overrides->library_path.string()}};
                 }
+            }
+            // Running its bundled build: the upload does not fit this server.
+            if (auto bad = manager_->incompatible_upload(meta.name)) {
+                obj["incompatible_upload"] = {{"version", bad->version}, {"reason", bad->reason}};
             }
             return obj;
         }

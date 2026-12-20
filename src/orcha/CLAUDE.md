@@ -53,8 +53,24 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `popen`/`system` or synchronous Beast calls (Beast timeouts only apply to async ops).
 - **Plugin ABI**: every plugin expands `ORCHA_PLUGIN_ABI_EXPORT()` once.
   Changing `ICommand`'s layout (adding/reordering virtuals) requires bumping
-  `kPluginAbiVersion` (currently 2) and rebuilding all plugins; the registry
-  refuses mismatched plugins.
+  `kPluginAbiVersion` (currently 3) and rebuilding all plugins; the registry
+  refuses mismatched plugins, and since 3 also a plugin whose build fingerprint
+  (`kPluginAbiFingerprint`, built at compile time: standard library major
+  version + layout switches, C++20+, nlohmann/json major + ABI tags) differs.
+  `CommandMetadata`, `CommandParameter`, `Result` and `IStepHost` are ABI too.
+  ABI 3 is built to last: `IStepHost` (via `control.host()`) grows by
+  `version()` (append methods only; plugins never derive from it),
+  `ICommand::query_extension(id)` adds optional interfaces, and
+  `CommandMetadata::extensions` adds metadata — prefer these to a bump. `ExecutionControl` (passed by reference)
+  is part of the ABI too: changing its layout is a bump. It carries the
+  attempt, the step's idempotency key (opaque `orcha-…`, an HMAC of run id
+  from `ExecutionContext::run_id()`, step, command and purpose under
+  `EngineOptions::idempotency_secret`, kept in `<jobs.db_path>.key`; stable
+  across attempts and restarts, rollback gets its own; never document or parse
+  its shape), the step's output limit, and whether the command saw the stop
+  (shared by copies). The engine calls
+  `rollback_with_control(params, output, control)` (default: `rollback(params)`).
+  A plugin output `"output_limit_exceeded": true` makes its failure `Limit`.
 - **Plugin lifetime**: a loaded command's `shared_ptr` deleter owns the library
   handle. Never `dlclose` manually or keep raw `ICommand*` beyond a call.
 - **Plugin uploads** run code in the server: off unless `plugins.upload.enabled`,
@@ -65,7 +81,9 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   plugins live in `plugins.upload.directory`, never in `plugins.directory`
   (bundled, possibly read-only; never written). `PluginSources` merges the two
   for the loader, the admin API and the installer: an upload overrides a
-  bundled plugin of the same name, whose files are left alone. Uploads are
+  bundled plugin of the same name, whose files are left alone. At load, an
+  upload refused for its ABI/fingerprint (`is_plugin_abi_mismatch`) gives way
+  to that bundled plugin, with a warning (user decision). Uploads are
   staged in `<upload dir>/.orcha-uploads` (discovery skips hidden directories),
   so every install move is a same-filesystem rename. Each install goes to a new
   `<upload dir>/<name>-<id>` directory (a fresh dlopen path; never reload a new
@@ -97,9 +115,9 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `max_parallel_steps` wait for a slot (cancel/deadline aware); more than
   `max_steps` fails the run at start; a step output over
   `max_step_output_bytes`, or past the run's `max_run_output_bytes`, fails the
-  step (`StepFailure::Limit`, not a breaker failure) and is dropped. Plugin
-  helpers have a fixed 16 MiB backstop (`Process`, `HttpClient`): a limit can't
-  reach plugins through `ExecutionControl` without an ABI bump.
+  step (`StepFailure::Limit`, not a breaker failure) and is dropped. Plugins
+  see the step limit as `control.max_output_bytes()`; `Process::run_shell` and
+  `http_request` keep at most `control.output_cap(16 MiB)`.
 - **Per-run state** (job stack for `run_job`, cancellation token) lives in
   `ExecutionContext`, never in `thread_local` globals. Anything that spawns a
   thread for a step must `capture()` and install a `Scope`.
@@ -111,9 +129,12 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is
   `skipped: true` with the reason (no breaker admission). A failure counts as a
-  cancel only if the stop came before the command returned. The run's
+  cancel only if the stop came before the command returned and the command
+  saw it (`ExecutionControl::stop_may_have_been_seen()`). The run's
   `error_message` is the first failure's; `WorkflowResult::cancelled` only if
-  the cancel came first. Exceptions escaping a parallel task are recorded as
+  the cancel came first (an outside cancel before the first failure was
+  recorded, or that failure was itself a cancel) — decided apart from how
+  each step is labelled. Exceptions escaping a parallel task are recorded as
   that step's failure, never lost in its future.
 - **Untrusted JSON** from HTTP goes through `parse_json_bounded()` (depth 64).
   YAML bodies (YAML `Content-Type` on `/workflow`, `/api/jobs`,

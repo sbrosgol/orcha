@@ -65,3 +65,6 @@ install_manifest.txt
 
 # Host-side corporate root CAs consumed by the Dockerfile (machine-specific).
 certs/
+
+# Server secret for step idempotency keys (beside the job database).
+*.db.key
