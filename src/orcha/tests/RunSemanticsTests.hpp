@@ -24,6 +24,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <atomic>
+#include <memory>
+#include <source_location>
 
 namespace Orcha::Tests {
 
@@ -41,6 +44,46 @@ namespace Orcha::Tests {
                 return std::string("<other exception: ") + ex.what() + ">";
             }
         }
+
+        /// Runs until stopped, then answers like shell_exec does.
+        class TerminatedCommand : public Core::ICommand {
+        public:
+            std::shared_ptr<std::atomic<bool>> started = std::make_shared<std::atomic<bool>>(false);
+            [[nodiscard]] std::string name() const override { return "terminated"; }
+            Json execute(const Json& p) override { return execute_with_control(p, {}); }
+            Json execute_with_control(const Json&, const Core::ExecutionControl& control) override {
+                started->store(true);
+                while (!control.should_stop()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                return Json{{"success", false}, {"error", "Cancelled; process terminated"}};
+            }
+        };
+
+        /// Fails once @p started is set.
+        class FailAfterCommand : public Core::ICommand {
+        public:
+            explicit FailAfterCommand(std::shared_ptr<std::atomic<bool>> started) : started_(std::move(started)) {}
+            [[nodiscard]] std::string name() const override { return "fail_after"; }
+            Json execute(const Json&) override {
+                while (!started_->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return Json{{"success", false}, {"error", "broke"}};
+            }
+        private:
+            std::shared_ptr<std::atomic<bool>> started_;
+        };
+
+        /// Throws from log() for "Step N failed" warnings.
+        class ThrowingLogger : public Utils::ILogger {
+        public:
+            void log(Utils::LogLevel, const std::string& msg, const Utils::LogContext&,
+                     const std::source_location&) override {
+                if (msg.rfind("Step ", 0) == 0 && msg.find(" failed") != std::string::npos) {
+                    throw std::runtime_error("log disk full");
+                }
+            }
+            void set_level(Utils::LogLevel) override {}
+            [[nodiscard]] Utils::LogLevel get_level() const override { return Utils::LogLevel::TRACE; }
+            void flush() override {}
+        };
 
     } // namespace semantics
 
@@ -90,17 +133,22 @@ namespace Orcha::Tests {
         };
 
         starts(parse_error(wf(Json::array({step("plain", {{"x", "{{step2.output}}"}}), step("plain")}))),
-               "steps[0] refers to step 2 ({{step2.output...}}), which is not an earlier step");
+               "Step 1 (steps[0]) refers to step 2 ({{step2.output...}}), which comes after it");
         starts(parse_error(wf(Json::array({step("plain"), step("plain", {{"x", "{{step2.output.a}}"}})}))),
-               "steps[1] refers to step 2");
+               "Step 2 (steps[1]) refers to its own output ({{step2.output...}})");
         starts(parse_error(wf(Json::array({step("plain", {{"x", "{{step0.output}}"}})}))),
-               "steps[0] refers to step 0");
+               "Step 1 (steps[0]) refers to step 0 ({{step0.output...}}); steps count from 1");
         starts(parse_error(wf(Json::array({step("plain", {{"deep", {{"list", Json::array({"{{steps.nope.output}}"})}}}})}))),
-               "steps[0] refers to step 'nope' ({{steps.nope.output...}}), but no earlier step has that name");
+               "Step 1 (steps[0]) refers to step 'nope' ({{steps.nope.output...}}), but no earlier step has that name");
         // A name defined only by a later step does not count.
         starts(parse_error(wf(Json::array({step("plain", {{"x", "{{steps.late.output}}"}}),
                                            named("late", step("plain"))}))),
-               "steps[0] refers to step 'late'");
+               "Step 1 (steps[0]) refers to step 'late'");
+
+        starts(parse_error(wf(Json::array({named("me", step("plain", {{"x", "{{steps.me.output}}"}}))}))),
+               "Step 1 (steps[0]) refers to its own output ({{steps.me.output...}})");
+        starts(parse_error(wf(Json::array({step("plain", {{"x", "{{step99999999999999999999.output}}"}})}))),
+               "Step 1 (steps[0]) refers to a step number that is out of range");
 
         // Earlier positions and names (duplicates bind to the latest) are fine.
         ORCHA_ASSERT_EQ(parse_error(wf(Json::array({named("a", step("plain")), named("a", step("plain")),
@@ -130,7 +178,7 @@ namespace Orcha::Tests {
         built.steps.push_back({"flaky", Json{{"n", 1}}});
         auto result = fx.engine().execute(built);
         ORCHA_ASSERT_FALSE(result.success);
-        ORCHA_ASSERT(result.error_message.rfind("Invalid workflow: steps[0] refers to step 2", 0) == 0);
+        ORCHA_ASSERT(result.error_message.rfind("Invalid workflow: Step 1 (steps[0]) refers to step 2", 0) == 0);
         ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
         std::cout << "[PASS] test_placeholder_references_validated\n";
     }
@@ -146,8 +194,23 @@ namespace Orcha::Tests {
             failing, step("flaky", {{"n", "{{step1.output.ok}}"}})})}});
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 1);
-        ORCHA_ASSERT_FALSE(result.step_results[1].success);
-        ORCHA_ASSERT(result.step_results[1].error_message.find("step 1 failed") != std::string::npos);
+        ORCHA_ASSERT(result.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Not run: step 1 failed"));
+
+        // Steps waiting on a failing parallel step, sequential or parallel,
+        // are skipped (never "Cancelled": their command was never invoked).
+        resilience::Fixture fx2;
+        Json slow_fail = step("undoable", {{"id", "A"}, {"ms", 100}, {"fail", true}});
+        slow_fail["parallel"] = true;
+        Json waiting_parallel = step("flaky", {{"n", "{{step1.output.id}}"}});
+        waiting_parallel["parallel"] = true;
+        auto waited = resilience::run(fx2.engine(), Json{{"steps", Json::array({
+            slow_fail, waiting_parallel, step("flaky", {{"n", "{{step1.output.id}}"}}), step("plain")})}});
+        ORCHA_ASSERT_EQ(fx2.flaky->calls.load(), 0);
+        for (size_t i = 1; i < 4; ++i) {
+            ORCHA_ASSERT(waited.step_results[i].skipped);
+            ORCHA_ASSERT_EQ(waited.step_results[i].error_message, std::string("Not run: step 1 failed"));
+        }
         std::cout << "[PASS] test_step_never_runs_on_failed_reference\n";
     }
 
@@ -171,8 +234,11 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT(elapsed < std::chrono::milliseconds(1500));
         ORCHA_ASSERT_EQ(result.error_message, std::string("downstream down"));
-        ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Cancelled: step 2 failed (stopped)"));
-        ORCHA_ASSERT_FALSE(result.step_results[0].skipped);
+        // The sibling was cancelled while running, or, if its thread had not
+        // reached the command yet, skipped.
+        const auto& sib = result.step_results[0];
+        ORCHA_ASSERT(sib.skipped ? sib.error_message == "Not run: step 2 failed"
+                                 : sib.error_message == "Cancelled: step 2 failed (stopped)");
         ORCHA_ASSERT(result.step_results[2].skipped);
         ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 failed"));
 
@@ -202,7 +268,7 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT(elapsed < std::chrono::milliseconds(1500));
         ORCHA_ASSERT_EQ(result.error_message, std::string("step failed"));
-        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Cancelled: step 1 failed (stopped)"));
+        ORCHA_ASSERT(result.step_results[1].error_message.rfind("Cancelled: step 1 failed", 0) == 0);
         ORCHA_ASSERT(result.step_results[2].skipped);
         ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
         std::cout << "[PASS] test_parallel_failure_stops_the_run\n";
@@ -233,7 +299,9 @@ namespace Orcha::Tests {
             (void)store->insert_run(run);
             return service.execute(run, wf);
         });
-        std::this_thread::sleep_for(150ms);
+        // Cancel once step 2 has failed, while the sibling still runs.
+        while (fx.flaky->calls.load() < 1) std::this_thread::sleep_for(1ms);
+        std::this_thread::sleep_for(20ms);
         user_cancel.request_stop();
         const auto failed = running.get();
         ORCHA_ASSERT_EQ(failed.status, std::string(Jobs::run_status::Failed));
@@ -256,6 +324,109 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_failed_run_stays_failed_when_cancelled_later\n";
     }
 
+    // A sibling whose plugin reports its own "Cancelled; ..." text (as
+    // shell_exec does) still says which step's failure cancelled it.
+    inline void test_cancel_reason_does_not_depend_on_plugin_text() {
+        using namespace semantics;
+        using resilience::step;
+        resilience::Fixture fx;
+        auto term = std::make_shared<TerminatedCommand>();
+        (void)fx.registry->register_command(term);
+        (void)fx.registry->register_command(std::make_shared<FailAfterCommand>(term->started));
+        Json sibling = step("terminated");
+        sibling["parallel"] = true;
+        auto result = resilience::run(fx.engine(), Json{{"steps", Json::array({sibling, step("fail_after")})}});
+        ORCHA_ASSERT_EQ(result.error_message, std::string("broke"));
+        ORCHA_ASSERT_EQ(result.step_results[0].error_message,
+                        std::string("Cancelled: step 2 failed (Cancelled; process terminated)"));
+        std::cout << "[PASS] test_cancel_reason_does_not_depend_on_plugin_text\n";
+    }
+
+    // An exception past the command call (here: the logger) on a parallel
+    // task was lost in its future: the step came out "skipped", the run
+    // "cancelled", and siblings ran on. On the main thread, siblings were
+    // waited for to the end before execute() rethrew.
+    inline void test_escaped_exceptions_fail_and_stop_the_run() {
+        using namespace semantics;
+        using resilience::step;
+        using Clock = std::chrono::steady_clock;
+        resilience::Fixture fx;
+        const auto engine = [&] {
+            return Workflow::WorkflowEngine(fx.registry, std::make_shared<Workflow::SyncStepExecutor>(),
+                                            std::make_shared<ThrowingLogger>());
+        };
+        Json sibling = step("wait", {{"ms", 3000}});
+        sibling["parallel"] = true;
+        Json failing = step("flaky", {{"n", 1}, {"fail", true}});
+
+        Json failing_parallel = failing;
+        failing_parallel["parallel"] = true;
+        auto start = Clock::now();
+        auto result = resilience::run(engine(), Json{{"steps", Json::array({sibling, failing_parallel})}});
+        ORCHA_ASSERT(Clock::now() - start < std::chrono::milliseconds(1500));
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT_FALSE(result.cancelled);
+        ORCHA_ASSERT_FALSE(result.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Step failed: log disk full"));
+
+        start = Clock::now();
+        bool threw = false;
+        try {
+            (void)resilience::run(engine(), Json{{"steps", Json::array({sibling, failing})}});
+        } catch (const std::runtime_error& ex) {
+            threw = std::string(ex.what()) == "log disk full";
+        }
+        ORCHA_ASSERT(threw);
+        ORCHA_ASSERT(Clock::now() - start < std::chrono::milliseconds(1500));
+        std::cout << "[PASS] test_escaped_exceptions_fail_and_stop_the_run\n";
+    }
+
+    // A step that never ran (its deadline had passed) released the breaker's
+    // half-open probe held by another run, letting a second probe through.
+    inline void test_unadmitted_step_leaves_breaker_probe_alone() {
+        using resilience::step;
+        resilience::Fixture fx;
+        auto breakers = std::make_shared<Core::CircuitBreakerRegistry>();
+        Core::CircuitBreakerConfig config;
+        config.failure_threshold = 1;
+        config.reset_timeout = std::chrono::milliseconds(1);
+        auto& breaker = breakers->get_or_create("flaky", config);
+        ORCHA_ASSERT(breaker.allow_request());
+        breaker.record_failure();                       // open
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        ORCHA_ASSERT(breaker.allow_request());          // another run holds the probe
+        ORCHA_ASSERT_FALSE(breaker.allow_request());
+
+        Workflow::EngineOptions options;
+        options.circuit_breakers = breakers;
+        options.circuit_breaker_config = config;
+        auto result = resilience::run(fx.engine(options), Json{{"timeout_ms", 30}, {"circuit_breaker", true},
+            {"steps", Json::array({step("wait", {{"ms", 80}}), step("flaky", {{"n", 1}})})}});
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
+        ORCHA_ASSERT_FALSE(breaker.allow_request());    // the probe is still taken
+        std::cout << "[PASS] test_unadmitted_step_leaves_breaker_probe_alone\n";
+    }
+
+    // Jobs saved before the reference rule now fail every run; the server
+    // lists them at startup (JobService::invalid_jobs).
+    inline void test_invalid_saved_jobs_are_listed() {
+        using resilience::step;
+        auto store = std::make_shared<Jobs::SqliteJobStore>(":memory:");
+        Jobs::JobService service(store, [] { return std::shared_ptr<Workflow::IWorkflowEngine>(); });
+        Jobs::JobDefinition good, bad;
+        good.name = "good";
+        good.definition = Json{{"steps", Json::array({step("plain")})}};
+        bad.name = "old";
+        bad.definition = Json{{"steps", Json::array({step("plain", {{"x", "{{step2.output}}"}}), step("plain")})}};
+        ORCHA_ASSERT(store->create_job(good) && store->create_job(bad));
+        const auto invalid = service.invalid_jobs();
+        ORCHA_ASSERT_EQ(invalid.size(), static_cast<size_t>(1));
+        ORCHA_ASSERT_EQ(invalid[0].name, std::string("old"));
+        ORCHA_ASSERT(invalid[0].error.rfind("Step 1 (steps[0]) refers to step 2", 0) == 0);
+        std::cout << "[PASS] test_invalid_saved_jobs_are_listed\n";
+    }
+
     inline void run_run_semantics_tests() {
         std::cout << "\n-- Run semantics --\n";
         test_timeout_ms_parsed_strictly();
@@ -264,6 +435,10 @@ namespace Orcha::Tests {
         test_failure_cancels_parallel_siblings();
         test_parallel_failure_stops_the_run();
         test_failed_run_stays_failed_when_cancelled_later();
+        test_cancel_reason_does_not_depend_on_plugin_text();
+        test_escaped_exceptions_fail_and_stop_the_run();
+        test_unadmitted_step_leaves_breaker_probe_alone();
+        test_invalid_saved_jobs_are_listed();
     }
 
 } // namespace Orcha::Tests

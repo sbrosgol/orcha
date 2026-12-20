@@ -167,9 +167,16 @@ failed is not run.
 Any step failure ends the run, whether the step is sequential or
 `parallel: true`: steps still running beside it are cancelled (their error
 says `Cancelled: step N failed`), no further step starts, and the run's
-`error` is the failed step's. Steps that never started appear in `result` with
-`"skipped": true` and the reason (`Not run: step N failed` or
-`Not run: the run was cancelled`).
+`error` is the failed step's. Steps whose command was never invoked appear in
+`result` with `"skipped": true` and the reason (`Not run: step N failed`,
+`Not run: step N timed out` or `Not run: the run was cancelled`). With
+`rollback`, only steps that completed are rolled back: a step cancelled or
+timed out part-way is not.
+
+Definitions are checked more strictly than in earlier versions (placeholder
+references, integer `timeout_ms`). A saved job that no longer passes fails
+every run; the server logs each such job at startup (`Saved job '…' is no
+longer a valid workflow`) so it can be edited or deleted.
 
 Every run — API, the dashboard's "Run now" and the cron scheduler — goes
 through one bounded queue: `workflow.max_concurrent_runs` (default 4) run at

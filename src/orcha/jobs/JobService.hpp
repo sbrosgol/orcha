@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <vector>
 #include <string>
 
 namespace Orcha::Jobs {
@@ -126,6 +127,30 @@ namespace Orcha::Jobs {
 
             if (logger_) logger_->info("Running job '" + job->name + "' (" + trigger + ")");
             return execute(std::move(run), job->definition, job->name);
+        }
+
+        /// A saved job whose definition no longer parses, and why.
+        struct InvalidJob {
+            std::string id;
+            std::string name;
+            std::string error;
+        };
+
+        /**
+         * @brief Saved jobs whose definitions the current validation rejects
+         *        (e.g. saved before a rule was added): every run of them fails.
+         *        main() logs them at startup so they can be fixed.
+         */
+        [[nodiscard]] std::vector<InvalidJob> invalid_jobs() const {
+            std::vector<InvalidJob> out;
+            for (const auto& job : store_->list_jobs()) {
+                try {
+                    (void)Workflow::WorkflowDefinition::from_json(job.definition);
+                } catch (const std::exception& ex) {
+                    out.push_back({job.id, job.name, ex.what()});
+                }
+            }
+            return out;
         }
 
     private:

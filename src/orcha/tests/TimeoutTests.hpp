@@ -241,7 +241,7 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(result.step_results[0].success);
         ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Workflow timed out after 150 ms"));
         ORCHA_ASSERT(result.step_results[2].skipped);
-        ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 failed"));
+        ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 timed out"));
         ORCHA_ASSERT(ms_since(start) < 1000);
         std::cout << "[PASS] test_workflow_timeout\n";
     }

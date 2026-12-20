@@ -109,8 +109,12 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   referenced step failed is not run.
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
-  and no further step starts; never-started steps get `skipped: true` with the
-  reason; the run's `error_message` is the first failure's.
+  and no further step starts. A step whose command was never invoked is
+  `skipped: true` with the reason (no breaker admission). A failure counts as a
+  cancel only if the stop came before the command returned. The run's
+  `error_message` is the first failure's; `WorkflowResult::cancelled` only if
+  the cancel came first. Exceptions escaping a parallel task are recorded as
+  that step's failure, never lost in its future.
 - **Untrusted JSON** from HTTP goes through `parse_json_bounded()` (depth 64).
   YAML bodies (YAML `Content-Type` on `/workflow`, `/api/jobs`,
   `/api/definitions/convert`)

@@ -174,12 +174,13 @@ namespace Orcha::Workflow {
      *        nullopt if they can: every {{stepN.output...}} must name an
      *        earlier step (N counts from 1) and every
      *        {{steps.<name>.output...}} a name an earlier step has.
-     *        Defined in WorkflowEngine.cpp.
      */
     [[nodiscard]] std::optional<std::string> reference_error(const WorkflowDefinition& definition);
 
     /**
      * @struct WorkflowDefinition
+     * from_json() and reference_error() are defined in WorkflowEngine.cpp:
+     * use them from targets that link the `workflow` library.
      * @brief Complete workflow definition.
      */
     struct WorkflowDefinition {
@@ -197,66 +198,7 @@ namespace Orcha::Workflow {
          *         that refers to no earlier step (see reference_error());
          *         nlohmann exceptions for other wrongly typed fields.
          */
-        static WorkflowDefinition from_json(const Json& json) {
-            WorkflowDefinition def;
-
-            if (json.contains("name")) {
-                def.name = json.at("name").get<std::string>();
-            }
-            if (json.contains("description")) {
-                def.description = json.at("description").get<std::string>();
-            }
-            if (json.contains("timeout_ms")) {
-                def.timeout_ms = parse_timeout_ms(json.at("timeout_ms"), "timeout_ms");
-            }
-            if (json.contains("rollback")) {
-                const auto& rb = json.at("rollback");
-                if (!rb.is_string()) {
-                    throw std::invalid_argument(
-                        "'rollback' must be a string: none, reverse or best_effort");
-                }
-                def.rollback = parse_rollback_strategy(rb.get<std::string>());
-            }
-            if (json.contains("circuit_breaker")) {
-                const auto& cb = json.at("circuit_breaker");
-                if (!cb.is_boolean()) {
-                    throw std::invalid_argument("'circuit_breaker' must be true or false");
-                }
-                def.circuit_breaker = cb.get<bool>();
-            }
-
-            if (json.contains("steps") && json.at("steps").is_array()) {
-                for (const auto& step_json : json.at("steps")) {
-                    WorkflowStep step;
-
-                    if (step_json.contains("command")) {
-                        step.command_name = step_json.at("command").get<std::string>();
-                    }
-                    if (step_json.contains("params")) {
-                        step.params = step_json.at("params");
-                    } else {
-                        step.params = Json::object();
-                    }
-                    if (step_json.contains("parallel")) {
-                        step.parallel = step_json.at("parallel").get<bool>();
-                    }
-                    if (step_json.contains("name")) {
-                        step.name = step_json.at("name").get<std::string>();
-                    }
-                    if (step_json.contains("timeout_ms")) {
-                        step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"),
-                                                           "steps[" + std::to_string(def.steps.size()) + "].timeout_ms");
-                    }
-
-                    def.steps.push_back(step);
-                }
-            }
-
-            if (auto error = reference_error(def)) {
-                throw std::invalid_argument(*error);
-            }
-            return def;
-        }
+        [[nodiscard]] static WorkflowDefinition from_json(const Json& json);
     };
 
     /**

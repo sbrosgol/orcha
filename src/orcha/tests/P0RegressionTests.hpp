@@ -141,7 +141,7 @@ namespace Orcha::Tests {
         auto result = engine.execute(def);
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT(result.step_results.empty());
-        ORCHA_ASSERT(result.error_message.find("refers to step 0") != std::string::npos);
+        ORCHA_ASSERT(result.error_message.find("out of range") != std::string::npos);
         std::cout << "[PASS] test_placeholder_out_of_range_index\n";
     }
 

@@ -45,8 +45,12 @@ namespace Orcha::Workflow {
          * @struct References
          * @brief Step references found in a parameter tree.
          */
+        static constexpr size_t kPositionOutOfRange = static_cast<size_t>(-1);
+
         struct References {
-            std::vector<size_t> positions;   ///< 1-based, from {{stepN.output...}}
+            /// From {{stepN.output...}}: N as written (1-based); 0 for
+            /// {{step0...}}, kPositionOutOfRange if N does not fit.
+            std::vector<size_t> positions;
             std::vector<std::string> names;  ///< from {{steps.<name>.output...}}
         };
 

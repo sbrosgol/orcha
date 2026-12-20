@@ -347,6 +347,12 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
                      " unfinished run(s) from a previous server as interrupted");
     }
 
+    // Jobs saved before a validation rule existed fail every run; say so once.
+    for (const auto& bad : job_service->invalid_jobs()) {
+        logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is no longer a valid workflow and "
+                     "every run of it will fail; edit or delete it: " + bad.error);
+    }
+
     // Cron scheduler (Phase 3): fire enabled jobs whose schedule_cron is due.
     std::unique_ptr<Jobs::JobScheduler> scheduler;
     const bool scheduler_enabled = config.get_bool("jobs.scheduler_enabled", true);
