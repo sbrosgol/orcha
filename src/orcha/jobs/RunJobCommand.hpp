@@ -130,7 +130,9 @@ namespace Orcha::Jobs {
             out["run_id"] = run->id;
             out["status"] = run->status;
             out["result"] = run->result;
-            out["outputs"] = run->outputs;
+            // The parent may use the values it passed in (it masks what it
+            // stores); the child's own sensitive values stay hidden.
+            out["outputs"] = run->caller_outputs.is_null() ? run->outputs : run->caller_outputs;
             // Convenience: surface the sub-job's last step output as "last".
             if (run->result.is_array() && run->result.size() > 0) {
                 const auto& arr = run->result;

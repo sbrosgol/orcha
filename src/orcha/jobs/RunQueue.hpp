@@ -82,8 +82,9 @@ namespace Orcha::Jobs {
          * @param definition Workflow JSON; callers validate it first (an
          *                   invalid definition makes the run fail, not submit()).
          * @param name       Default workflow name (e.g. the job's name).
-         * @param inputs     The bound arguments (JobService::bind_arguments),
-         *                   stored with the queued run; null for none.
+         * @param inputs     The bound arguments (JobService::bind_arguments);
+         *                   null for none. Stored with the queued run, its
+         *                   sensitive values as "***"; the run gets them all.
          * @return The queued RunRecord, or why it was not accepted.
          */
         [[nodiscard]] Core::Result<RunRecord, SubmitError> submit(

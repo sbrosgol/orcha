@@ -58,7 +58,10 @@ recorded output.
   output, control)`, an idempotency key and attempt number in `ExecutionControl`,
   an ABI fingerprint), workflow `inputs`/`outputs`, `run_job` params/outputs,
   step `retry` (`max_attempts`, backoff with jitter, `retry_on`; deadline and
-  cancel aware).
+  cancel aware), `sensitive` string inputs (never stored, masked), then
+  `{{secrets.name}}` from a server-side provider (files, env, `/run/secrets`)
+  through `IStepHost::secret()`, masked the same way (user decision: the next
+  item after sensitive inputs; it is how scheduled jobs get secrets).
 - **2: composite activities.** `sequence`, `parallel` (`completion: all|any|N`),
   `if`/`switch` (`when`), `foreach`, `while` (required `max_iterations`), and
   `try`/`catch`/`finally`. A safe one-pass expression language (no code). A
@@ -73,6 +76,8 @@ recorded output.
   `wait` activity: status `waiting`, frees its RunQueue slot, resumed by
   `POST /api/runs/{id}/signals/{name}`; a durable `delay` fired by the
   scheduler; a definition snapshot per run; the cron overlap/misfire policy.
+  A run with `sensitive` inputs can never resume (its values are never
+  stored): it stays `interrupted` and is started again (user decision).
 - **5: tracking and designer.** `GET /api/runs/{id}/events` (SSE), `/metrics`,
   an audit log, editing nested blocks in the dashboard, and a live run view.
 - **Later:** Flowchart (a `depends_on` DAG), StateMachine (built on signals).
@@ -141,7 +146,10 @@ new `waiting` status; resume only for idempotent or keyed steps; ABI v3 once,
 in Phase 1; whether to reject unknown definition keys; an agent loop of our own
 (provider-neutral) vs a provider-hosted agent service as an option; provider
 profiles in server config (recommended); the default token budget. Settled by
-the user: AI activities support Claude, OpenAI, Ollama and the major clouds. Record
+the user: AI activities support Claude, OpenAI, Ollama and the major clouds;
+`sensitive` only on string inputs; `run_job` hands the parent real values
+(masking happens where each run stores or reports); sensitive runs never resume;
+`{{secrets.*}}` next after sensitive inputs. Record
 each answer in memory when the user gives it.
 
 ## How each item ships

@@ -90,7 +90,10 @@ namespace Orcha::Jobs {
                 if (def.name.empty()) def.name = name;
                 auto engine = engine_factory_();
                 Workflow::ExecutionContext::RunIdScope run_scope(run.id);
-                auto result = engine->execute(def, run.inputs);
+                // The real values (sensitive ones included) come in memory
+                // from submit; run.inputs is the redacted copy.
+                auto result = engine->execute(def, run.arguments);
+                run.arguments = Orcha::Json(nullptr);
                 // With defaults applied (runs queued without binding, e.g.
                 // by the scheduler); kept as queued if they did not bind.
                 if (!result.inputs.is_null() && result.inputs != run.inputs) {
@@ -98,6 +101,7 @@ namespace Orcha::Jobs {
                     run.inputs_stored = false;
                 }
                 run.outputs = std::move(result.outputs);
+                run.caller_outputs = std::move(result.caller_outputs);
 
                 run.status = result.success ? run_status::Success
                            : result.cancelled ? run_status::Cancelled
@@ -107,9 +111,9 @@ namespace Orcha::Jobs {
                 if (run.status == run_status::Cancelled && run.error.empty()) run.error = "Cancelled";
             } catch (const std::exception& ex) {
                 run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
-                run.error = ex.what();
+                run.error = ex.what();   // the engine masks the run's secrets out of it
                 run.result = Orcha::Json(nullptr);
-                if (logger_) logger_->error("Run " + run.id + " threw: " + ex.what());
+                if (logger_) logger_->error("Run " + run.id + " threw: " + run.error);
             } catch (...) {
                 run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
                 run.error = "Unknown error while executing the run";
@@ -162,7 +166,11 @@ namespace Orcha::Jobs {
             } catch (const std::exception&) {}
             if (def) {
                 try {
-                    run.inputs = bind_arguments(*def, arguments);
+                    run.arguments = bind_arguments(*def, arguments);
+                    // Redacted: its own sensitive inputs, and any value the
+                    // parent run treats as secret.
+                    run.inputs = Workflow::redact_inputs(*def, run.arguments,
+                                                         Workflow::ExecutionContext::secrets());
                 } catch (const std::invalid_argument& ex) {
                     throw InvalidArguments(ex.what());
                 }

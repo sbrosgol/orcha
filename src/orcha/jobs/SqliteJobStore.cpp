@@ -251,6 +251,17 @@ namespace Orcha::Jobs {
         return Json(nullptr);
     }
 
+    void SqliteJobStore::open_fields(RunRecord& run, const std::string& inputs,
+                                     const std::string& outputs) const {
+        run.inputs = open_field(inputs, run.id, "inputs");
+        run.outputs = open_field(outputs, run.id, "outputs");
+        run.inputs_stored = !inputs.empty();
+        // A sealed value is never JSON null: null from stored text means it
+        // could not be opened (another secret, or none in this process).
+        if (!inputs.empty() && run.inputs.is_null()) run.unreadable_fields.emplace_back("inputs");
+        if (!outputs.empty() && run.outputs.is_null()) run.unreadable_fields.emplace_back("outputs");
+    }
+
     // ---------------- Jobs ----------------
 
     std::vector<JobDefinition> SqliteJobStore::list_jobs() const {
@@ -478,9 +489,7 @@ namespace Orcha::Jobs {
         while (sqlite3_step(s.get()) == SQLITE_ROW) {
             std::string inputs, outputs;
             auto run = read_run(s, inputs, outputs);
-            run.inputs = open_field(inputs, run.id, "inputs");
-            run.outputs = open_field(outputs, run.id, "outputs");
-            run.inputs_stored = !inputs.empty();
+            open_fields(run, inputs, outputs);
             out.push_back(std::move(run));
         }
         return out;
@@ -493,9 +502,7 @@ namespace Orcha::Jobs {
         if (sqlite3_step(s.get()) == SQLITE_ROW) {
             std::string inputs, outputs;
             auto run = read_run(s, inputs, outputs);
-            run.inputs = open_field(inputs, run.id, "inputs");
-            run.outputs = open_field(outputs, run.id, "outputs");
-            run.inputs_stored = !inputs.empty();
+            open_fields(run, inputs, outputs);
             return run;
         }
         return std::nullopt;
