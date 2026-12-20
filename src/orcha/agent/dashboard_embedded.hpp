@@ -365,7 +365,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     /* Step output cards */
     .outcard { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; overflow:hidden; background:var(--panel); }
     .outcard summary { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:9px 12px; background:var(--panel-2); cursor:pointer; list-style:none; font-size:13px; }
-    .outcard summary strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .outcard summary strong { min-width:0; overflow-wrap:anywhere; }
     .outcard summary .sbadges { display:inline-flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
     .outcard summary::-webkit-details-marker { display:none; }
     .outcard summary .chev { color:var(--faint); transition:transform .15s; }
@@ -382,6 +382,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .outcard pre { margin:0; padding:12px 14px; max-height:320px; overflow:auto; font:12px/1.55 var(--mono); white-space:pre-wrap; word-break:break-word; }
     .outcard .err { color:var(--err); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line);
                     background:color-mix(in srgb,var(--err) 6%,transparent); }
+    .outcard .note { color:var(--muted); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line); }
     .outcard.flash { box-shadow:0 0 0 2px var(--accent); transition:box-shadow .2s; }
     .runhd { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px; color:var(--muted); margin-bottom:12px; }
 
@@ -1859,7 +1860,19 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       } catch(e){ if(!isAuthErr(e)) toast('Update failed: '+e.message,'err'); }
     }
 
-    function fmtOutput(o){ if(o===undefined) return ''; try { return JSON.stringify(o, null, 2); } catch(e){ return String(o); } }
+    // A step result's outcome: 'ok', 'failed' (its own error), 'cancelled'
+    // (stopped while running: by the user or because another step failed) or
+    // 'skipped' (never started; runs stored before the marker existed show
+    // that as an anonymous empty entry). Used by the step list and the flow.
+    function stepOutcome(s){
+      if(!s) return null;
+      if(s.success) return 'ok';
+      if(s.skipped===true || (!s.error_message && !s.command && (s.output===null || s.output===undefined))) return 'skipped';
+      if(/^Cancelled\b/.test(s.error_message||'')) return 'cancelled';
+      return 'failed';
+    }
+
+    function fmtOutput(o){ if(o===undefined || o===null) return ''; try { return JSON.stringify(o, null, 2); } catch(e){ return String(o); } }
 
     // [badge class, badge text, summary text]
     const ROLLBACK_STATUS = {
@@ -1915,22 +1928,27 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const defSteps=(state.currentJob && state.currentJob.definition && state.currentJob.definition.steps) || [];
       el.innerHTML=head+runErr+rbAlert+steps.map((s,i)=>{
         const rb=rollbackInfo(s.rollback);
-        // A step that never started (the run stopped earlier) has no command, error or output.
-        const notRun = !s.success && !s.error_message && !s.command && (s.output===null || s.output===undefined);
-        if(notRun){
+        // A step that never started is marked "skipped" with the reason; runs
+        // recorded before that marker existed show it as an empty entry.
+        const outcome = stepOutcome(s);
+        if(outcome==='skipped'){
           const d=defSteps[i]||{};
+          const nm=s.name||d.name, cmd=s.command||d.command;
+          const why=s.error_message || 'This step did not start: the run ended before it.';
           return `<details class="outcard" id="out-step-${i}"><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
-            <strong>${esc(d.name||d.command||'step')}</strong>${d.name?`<span class="mono muted">${esc(d.command||'')}</span>`:''}
-            <span class="sbadges"><span class="badge skipped">not run</span></span></summary><div class="muted">This step did not start: the run ended before it.</div></details>`;
+            <strong title="${esc(nm||cmd||'step')}">${esc(nm||cmd||'step')}</strong>${nm?`<span class="mono muted">${esc(cmd||'')}</span>`:''}
+            <span class="sbadges"><span class="badge skipped">not run</span></span></summary><div class="note">${esc(why)}</div></details>`;
         }
-        const ok=!!s.success, open = !ok || steps.length<=3 || (rb && s.rollback.status==='failed');
+        // Cancelled (by the user, or because another step failed) is an outcome, not the step's own error.
+        const cancelled = outcome==='cancelled';
+        const ok=!!s.success, open = (!cancelled && (!ok || steps.length<=3)) || (rb && s.rollback.status==='failed');
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
         const rbLine = (rb && s.rollback.message) ? `<div class="rb${s.rollback.status==='failed'?' err':''}">${icon('undo')}<span>${esc(rb[1][0].toUpperCase()+rb[1].slice(1))}: ${esc(s.rollback.message)}</span></div>` : '';
-        const body=(!ok && s.error_message ? `<div class="err">${esc(s.error_message)}</div>` : '')+rbLine+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
+        const body=(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+rbLine+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
         return `<details class="outcard" id="out-step-${i}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
-          <strong>${esc(s.name||s.command||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||'')}</span>`:''}
-          <span class="sbadges">${rollbackBadge(s.rollback)}${statusBadge(ok?'success':'failed')}</span></summary>${body}</details>`;
+          <strong title="${esc(s.name||s.command||'step')}">${esc(s.name||s.command||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||'')}</span>`:''}
+          <span class="sbadges">${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
       }).join('');
     }
 
@@ -2743,7 +2761,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     const flow = (function(){
       const NODE_W=176, NODE_H=54, COL_GAP=64, ROW_GAP=20, PAD=24;
       let canvas=null, ctx=null, tip=null;
-      let nodes=[], edges=[], job=null, runStatus=null; // runStatus: array of bool|null per step
+      let nodes=[], edges=[], job=null, runStatus=null; // runStatus: stepOutcome() per step (or null)
       let hover=-1, sel=-1, drag=-1, dragDX=0, dragDY=0, dpr=1, downX=0, downY=0;
       let onSelect=null; // callback(stepIndex) on node click (not drag)
 
@@ -2819,7 +2837,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         // nodes
         nodes.forEach(nd=>{
           const st = runStatus ? runStatus[nd.i] : null;
-          const tone = st===true ? ok : st===false ? err : null;
+          // Cancelled / not run are outcomes, not failures: muted, no mark.
+          const tone = st==='ok' ? ok : st==='failed' ? err : (st==='cancelled'||st==='skipped') ? faint : null;
+          const mark = st==='ok' || st==='failed';
           ctx.save();
           ctx.shadowColor='rgba(0,0,0,.08)'; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
           roundRect(nd.x,nd.y,NODE_W,NODE_H,9); ctx.fillStyle=panel; ctx.fill();
@@ -2834,10 +2854,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           ctx.fillText(fit('#'+(nd.i+1)+(nd.name?('  '+nd.name):''), NODE_W-40), nd.x+14, nd.y+20);
           ctx.fillStyle=fg; ctx.font='500 13px '+font;
           ctx.fillText(fit(nd.cmd, NODE_W-28), nd.x+14, nd.y+40);
-          if(tone){ // status glyph
+          if(mark){ // status glyph
             const cx=nd.x+NODE_W-16, cy=nd.y+16; ctx.fillStyle=tone; ctx.beginPath(); ctx.arc(cx,cy,6,0,Math.PI*2); ctx.fill();
             ctx.strokeStyle=panel; ctx.lineWidth=1.8; ctx.beginPath();
-            if(st){ ctx.moveTo(cx-3,cy); ctx.lineTo(cx-1,cy+2); ctx.lineTo(cx+3,cy-2); }
+            if(st==='ok'){ ctx.moveTo(cx-3,cy); ctx.lineTo(cx-1,cy+2); ctx.lineTo(cx+3,cy-2); }
             else { ctx.moveTo(cx-2.5,cy-2.5); ctx.lineTo(cx+2.5,cy+2.5); ctx.moveTo(cx+2.5,cy-2.5); ctx.lineTo(cx-2.5,cy+2.5); }
             ctx.stroke();
           }
@@ -2883,7 +2903,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         applyRun(run){ // color nodes from a run's step results
           if(!canvas) return;
           const arr=run && Array.isArray(run.result)?run.result:[];
-          runStatus=nodes.map(nd=>{ const sr=arr[nd.i]; return sr? !!sr.success : null; });
+          runStatus=nodes.map(nd=>{ const sr=arr[nd.i]; return stepOutcome(sr); });
           render();
         },
         resize, render

@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <vector>
 #include <string>
 
 namespace Orcha::Jobs {
@@ -49,8 +50,8 @@ namespace Orcha::Jobs {
          *
          * The run is cancelled through the ExecutionContext stop token of the
          * calling thread (RunQueue installs one per run) or by server
-         * shutdown; a run that fails after cancellation was requested is
-         * recorded as cancelled. The final status is always persisted (if the
+         * shutdown. It is recorded as cancelled only if the cancel ended it
+         * (WorkflowResult::cancelled): a run that failed first stays failed. The final status is always persisted (if the
          * result cannot be stored, it is dropped and the error says so).
          * Never throws.
          *
@@ -70,25 +71,21 @@ namespace Orcha::Jobs {
                 auto engine = engine_factory_();
                 auto result = engine->execute(def);
 
-                run.status = result.success ? run_status::Success : run_status::Failed;
+                run.status = result.success ? run_status::Success
+                           : result.cancelled ? run_status::Cancelled
+                                              : run_status::Failed;
                 run.error = result.error_message;
                 run.result = result.to_json();
+                if (run.status == run_status::Cancelled && run.error.empty()) run.error = "Cancelled";
             } catch (const std::exception& ex) {
-                run.status = run_status::Failed;
+                run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
                 run.error = ex.what();
                 run.result = Orcha::Json(nullptr);
                 if (logger_) logger_->error("Run " + run.id + " threw: " + ex.what());
             } catch (...) {
-                run.status = run_status::Failed;
+                run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
                 run.error = "Unknown error while executing the run";
                 run.result = Orcha::Json(nullptr);
-            }
-
-            if (run.status != run_status::Success &&
-                (Workflow::ExecutionContext::stop_token().stop_requested() ||
-                 shutdown_.stop_requested())) {
-                run.status = run_status::Cancelled;
-                if (run.error.empty()) run.error = "Cancelled";
             }
 
             run.finished_at = now_iso_utc();
@@ -132,7 +129,37 @@ namespace Orcha::Jobs {
             return execute(std::move(run), job->definition, job->name);
         }
 
+        /// A saved job whose definition no longer parses, and why.
+        struct InvalidJob {
+            std::string id;
+            std::string name;
+            std::string error;
+        };
+
+        /**
+         * @brief Saved jobs whose definitions the current validation rejects
+         *        (e.g. saved before a rule was added): every run of them fails.
+         *        main() logs them at startup so they can be fixed.
+         */
+        [[nodiscard]] std::vector<InvalidJob> invalid_jobs() const {
+            std::vector<InvalidJob> out;
+            for (const auto& job : store_->list_jobs()) {
+                try {
+                    (void)Workflow::WorkflowDefinition::from_json(job.definition);
+                } catch (const std::exception& ex) {
+                    out.push_back({job.id, job.name, ex.what()});
+                }
+            }
+            return out;
+        }
+
     private:
+        /// A run that threw before reporting how it ended counts as cancelled
+        /// if a cancel was requested.
+        [[nodiscard]] bool cancel_requested() const {
+            return Workflow::ExecutionContext::stop_token().stop_requested() || shutdown_.stop_requested();
+        }
+
         std::shared_ptr<IJobStore> store_;
         EngineFactory engine_factory_;
         std::shared_ptr<Utils::ILogger> logger_;

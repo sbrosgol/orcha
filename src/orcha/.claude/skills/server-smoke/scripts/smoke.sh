@@ -137,6 +137,21 @@ start && {
   check "live run left running" running "$(status_of "$live")"
   stop; }
 
+echo "== a failing step ends the run; stale saved jobs are reported"
+start && {
+  body='{"steps":[{"command":"shell_exec","parallel":true,"params":{"cmd":"sleep 20"}},{"command":"shell_exec","params":{"cmd":"exit 3"}},{"command":"echo","params":{"message":"never"}}]}'
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$body" "$URL/workflow")
+  field() { printf '%s' "$res" | python3 -c "import json,sys;r=json.load(sys.stdin);print($1)"; }
+  check "run failed fast" failed "$(field 'r.get("status")')"
+  check "sibling cancelled by the failure" yes "$(field '"yes" if r["result"][0]["error_message"].startswith(("Cancelled: step 2 failed","Not run: step 2 failed")) else r["result"][0]["error_message"]')"
+  check "later step skipped" "True Not run: step 2 failed" "$(field 'str(r["result"][2].get("skipped"))+" "+r["result"][2]["error_message"]')"
+  stop
+  sqlite3 "$W/orcha-jobs.db" "INSERT INTO jobs(id,name,definition,enabled) VALUES('stale1','stale','{\"steps\":[{\"command\":\"echo\",\"params\":{\"m\":\"{{step2.output}}\"}},{\"command\":\"echo\"}]}',1);"
+  start_in "$W" && {
+    check "stale job warned at startup" yes "$(grep -q "Saved job 'stale' (stale1) is no longer a valid workflow" "$W/orcha.log" && echo yes || echo no)"
+    stop; }
+}
+
 echo "== crashed server: runs marked interrupted on restart"
 start && {
   crashed=$(submit '{"steps":[{"command":"shell_exec","params":{"cmd":"sleep 30"}}]}')

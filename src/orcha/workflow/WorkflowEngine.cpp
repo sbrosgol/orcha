@@ -131,6 +131,19 @@ namespace Orcha::Workflow {
             return value;
         }
 
+        /// For References::positions: the number as written, 0 for
+        /// {{step0...}}, kPositionOutOfRange if it does not fit a size_t.
+        size_t position_or_sentinel(const std::ssub_match& m) {
+            size_t value = 0;
+            const char* first = &*m.first;
+            const char* last = first + m.length();
+            auto [ptr, ec] = std::from_chars(first, last, value);
+            if (ec != std::errc{} || ptr != last) {
+                return PlaceholderResolver::kPositionOutOfRange;
+            }
+            return value;
+        }
+
     } // namespace
 
     std::string PlaceholderResolver::resolve_string(
@@ -192,9 +205,7 @@ namespace Orcha::Workflow {
             const auto& re = placeholder_pattern();
             for (std::sregex_iterator it(str.begin(), str.end(), re), end; it != end; ++it) {
                 if ((*it)[1].matched) {
-                    if (auto pos = parse_position((*it)[1])) {
-                        out.positions.push_back(*pos);
-                    }
+                    out.positions.push_back(position_or_sentinel((*it)[1]));
                 } else {
                     out.names.push_back((*it)[2].str());
                 }
@@ -308,6 +319,104 @@ namespace Orcha::Workflow {
 
     } // namespace
 
+    WorkflowDefinition WorkflowDefinition::from_json(const Json& json) {
+        WorkflowDefinition def;
+
+        if (json.contains("name")) {
+            def.name = json.at("name").get<std::string>();
+        }
+        if (json.contains("description")) {
+            def.description = json.at("description").get<std::string>();
+        }
+        if (json.contains("timeout_ms")) {
+            def.timeout_ms = parse_timeout_ms(json.at("timeout_ms"), "timeout_ms");
+        }
+        if (json.contains("rollback")) {
+            const auto& rb = json.at("rollback");
+            if (!rb.is_string()) {
+                throw std::invalid_argument(
+                    "'rollback' must be a string: none, reverse or best_effort");
+            }
+            def.rollback = parse_rollback_strategy(rb.get<std::string>());
+        }
+        if (json.contains("circuit_breaker")) {
+            const auto& cb = json.at("circuit_breaker");
+            if (!cb.is_boolean()) {
+                throw std::invalid_argument("'circuit_breaker' must be true or false");
+            }
+            def.circuit_breaker = cb.get<bool>();
+        }
+
+        if (json.contains("steps") && json.at("steps").is_array()) {
+            for (const auto& step_json : json.at("steps")) {
+                WorkflowStep step;
+
+                if (step_json.contains("command")) {
+                    step.command_name = step_json.at("command").get<std::string>();
+                }
+                if (step_json.contains("params")) {
+                    step.params = step_json.at("params");
+                } else {
+                    step.params = Json::object();
+                }
+                if (step_json.contains("parallel")) {
+                    step.parallel = step_json.at("parallel").get<bool>();
+                }
+                if (step_json.contains("name")) {
+                    step.name = step_json.at("name").get<std::string>();
+                }
+                if (step_json.contains("timeout_ms")) {
+                    step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"),
+                                                       "steps[" + std::to_string(def.steps.size()) + "].timeout_ms");
+                }
+
+                def.steps.push_back(step);
+            }
+        }
+
+        if (auto error = reference_error(def)) {
+            throw std::invalid_argument(*error);
+        }
+        return def;
+    }
+
+    std::optional<std::string> reference_error(const WorkflowDefinition& definition) {
+        constexpr const char* rule = "; a placeholder can only use the output of an earlier step";
+        for (size_t i = 0; i < definition.steps.size(); ++i) {
+            const auto& step = definition.steps[i];
+            const auto refs = PlaceholderResolver::references(step.params);
+            const std::string who = "Step " + std::to_string(i + 1) + " (steps[" + std::to_string(i) + "])";
+            for (size_t pos : refs.positions) {
+                const std::string text = "{{step" + std::to_string(pos) + ".output...}}";
+                if (pos == PlaceholderResolver::kPositionOutOfRange) {
+                    return who + " refers to a step number that is out of range" + rule;
+                }
+                if (pos == 0) {
+                    return who + " refers to step 0 (" + text + "); steps count from 1";
+                }
+                if (pos == i + 1) {
+                    return who + " refers to its own output (" + text + ")" + rule;
+                }
+                if (pos > i + 1) {
+                    return who + " refers to step " + std::to_string(pos) + " (" + text +
+                           "), which comes after it" + rule;
+                }
+            }
+            for (const auto& name : refs.names) {
+                const auto before = definition.steps.begin() + static_cast<std::ptrdiff_t>(i);
+                if (std::none_of(definition.steps.begin(), before,
+                                 [&](const WorkflowStep& s) { return s.name == name; })) {
+                    const std::string text = "{{steps." + name + ".output...}}";
+                    return step.name == name
+                        ? who + " refers to its own output (" + text + ")" + rule
+                        : who + " refers to step '" + name + "' (" + text +
+                              "), but no earlier step has that name";
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     WorkflowResult WorkflowEngine::execute(const WorkflowDefinition& definition) {
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
@@ -333,10 +442,15 @@ namespace Orcha::Workflow {
         // The run is cancelled by the engine's token (shutdown) or by the
         // enclosing run's token when this is a nested run_job. Installing the
         // run token in the ExecutionContext lets nested runs inherit it.
+        // The engine also stops it itself when a step fails, so steps still
+        // running beside the failed one are cancelled.
         std::stop_source run_stop;
+        const std::stop_token parent_stop = ExecutionContext::stop_token();
         std::stop_callback on_engine_cancel(options_.cancel, [&run_stop] { run_stop.request_stop(); });
-        std::stop_callback on_parent_cancel(ExecutionContext::stop_token(),
-                                            [&run_stop] { run_stop.request_stop(); });
+        std::stop_callback on_parent_cancel(parent_stop, [&run_stop] { run_stop.request_stop(); });
+        const auto cancelled_from_outside = [&] {
+            return options_.cancel.stop_requested() || parent_stop.stop_requested();
+        };
         ExecutionContext::StopScope stop_scope(run_stop.get_token());
 
         WorkflowResult result;
@@ -345,6 +459,13 @@ namespace Orcha::Workflow {
             result.success = false;
             result.error_message = "The workflow has " + std::to_string(step_count) +
                 " steps; the limit is " + std::to_string(options_.max_steps) + " (workflow.max_steps)";
+            if (logger_) logger_->warn(result.error_message);
+            return result;
+        }
+        // Definitions from from_json are already checked; built ones may not be.
+        if (auto error = reference_error(definition)) {
+            result.success = false;
+            result.error_message = "Invalid workflow: " + *error;
             if (logger_) logger_->warn(result.error_message);
             return result;
         }
@@ -365,7 +486,28 @@ namespace Orcha::Workflow {
         // parameters each ran with. Guarded by results_mutex.
         std::vector<size_t> completion_order;
         std::vector<Orcha::Json> executed_params(step_count);
+        // The step whose failure ended the run (the first to fail, in time);
+        // guarded by results_mutex.
+        std::optional<size_t> first_failure;
         const auto context = ExecutionContext::capture();
+
+        // The failed step that stopped the run, unless the cancel came from
+        // outside (user or shutdown).
+        const auto failure_behind_cancel = [&]() -> std::optional<size_t> {
+            std::lock_guard lock(results_mutex);
+            if (first_failure && !cancelled_from_outside()) return first_failure;
+            return std::nullopt;
+        };
+        // A cancelled step's error: why it was cancelled, then what the step
+        // itself said (@p detail, possibly empty).
+        const auto cancel_message = [&](const std::string& detail) -> std::string {
+            if (const auto failed = failure_behind_cancel()) {
+                const std::string reason = "Cancelled: step " + std::to_string(*failed + 1) + " failed";
+                return detail.empty() ? reason : reason + " (" + detail + ")";
+            }
+            if (detail.empty()) return "Cancelled";
+            return detail.rfind("Cancelled", 0) == 0 ? detail : "Cancelled: " + detail;
+        };
 
         // Runs step i after every step it references has finished, so a
         // reference to a still-running parallel step never sees a blank result.
@@ -405,13 +547,18 @@ namespace Orcha::Workflow {
                 : nullptr;
 
             if (run_stop.stop_requested()) {
+                // Stopped before its command was invoked (a dependency it
+                // waited for failed, or its thread started late): skipped,
+                // with the run's reason filled in at the end.
                 step_result.success = false;
-                step_result.error_message = "Cancelled";
+                step_result.skipped = true;
                 step_result.failure = StepFailure::Cancelled;
+                breaker = nullptr;   // nothing was admitted, nothing to record
             } else if (deadline && step_start >= *deadline) {
                 step_result.success = false;
                 step_result.error_message = timeout_message();
                 step_result.failure = StepFailure::Timeout;
+                breaker = nullptr;   // nothing was admitted, nothing to record
             } else if (breaker && !breaker->allow_request()) {
                 const auto wait = breaker->time_until_probe();
                 step_result.success = false;
@@ -423,6 +570,11 @@ namespace Orcha::Workflow {
                 breaker = nullptr;   // nothing was admitted, nothing to record
             } else {
                 const Core::ExecutionControl control(run_stop.get_token(), deadline);
+                // Whether the stop came before the command returned: only
+                // then is its failure the cancel's doing. A step that failed
+                // on its own a moment after a sibling keeps its own failure
+                // (and still counts against its breaker).
+                bool stopped_before_return = false;
                 try {
                     Orcha::Json params;
                     {
@@ -431,7 +583,9 @@ namespace Orcha::Workflow {
                         executed_params[i] = params;
                     }
                     step_result = execute_single_step(step, params, static_cast<int>(i), control);
+                    stopped_before_return = run_stop.stop_requested();
                 } catch (const std::exception& ex) {
+                    stopped_before_return = run_stop.stop_requested();
                     step_result.success = false;
                     step_result.error_message = ex.what();
                     step_result.failure = StepFailure::Command;
@@ -443,13 +597,9 @@ namespace Orcha::Workflow {
                     step_result.success = false;
                     step_result.error_message = timeout_message();
                     step_result.failure = StepFailure::Timeout;
-                } else if (!step_result.success && run_stop.stop_requested()) {
+                } else if (!step_result.success && stopped_before_return) {
                     step_result.failure = StepFailure::Cancelled;
-                    if (step_result.error_message.rfind("Cancelled", 0) != 0) {
-                        step_result.error_message = step_result.error_message.empty()
-                            ? std::string("Cancelled")
-                            : "Cancelled: " + step_result.error_message;
-                    }
+                    step_result.error_message = cancel_message(step_result.error_message);
                 }
             }
 
@@ -462,10 +612,10 @@ namespace Orcha::Workflow {
                 {
                     std::lock_guard lock(results_mutex);
                     if (bytes > options_.max_step_output_bytes) {
-                        over = "output is " + std::to_string(bytes) + " bytes; the limit is " +
+                        over = "its output is " + std::to_string(bytes) + " bytes; the limit is " +
                                std::to_string(options_.max_step_output_bytes) + " (workflow.max_step_output_bytes)";
                     } else if (run_output_bytes + bytes > options_.max_run_output_bytes) {
-                        over = "the run's step outputs would total " + std::to_string(run_output_bytes + bytes) +
+                        over = "with its output the run's step outputs would total " + std::to_string(run_output_bytes + bytes) +
                                " bytes; the limit is " + std::to_string(options_.max_run_output_bytes) +
                                " (workflow.max_run_output_bytes)";
                     } else {
@@ -477,10 +627,10 @@ namespace Orcha::Workflow {
                     if (step_result.success) {
                         step_result.success = false;
                         step_result.failure = StepFailure::Limit;
-                        step_result.error_message = "Step failed: its " + over;
+                        step_result.error_message = "Step failed: " + over;
                     } else {
                         step_result.error_message += (step_result.error_message.empty() ? "" : "; ") +
-                                                     std::string("its output was dropped: ") + over;
+                                                     std::string("output dropped: ") + over;
                     }
                 }
             }
@@ -499,15 +649,50 @@ namespace Orcha::Workflow {
             step_result.command_name = step.command_name;
             step_result.name = step.name.value_or("");
 
-            log_step_complete(step_result, static_cast<int>(i));
+            if (!step_result.skipped) {
+                log_step_complete(step_result, static_cast<int>(i));
+            }
+            bool stop_the_rest = false;
             {
                 std::lock_guard lock(results_mutex);
                 result.step_results[i] = step_result;
                 if (step_result.success) {
                     completion_order.push_back(i);
+                } else if (!first_failure && !step_result.skipped) {
+                    first_failure = i;
+                    stop_the_rest = true;
                 }
             }
+            // Any failure ends the run: steps running beside it (parallel)
+            // are cancelled and no further step starts.
+            if (stop_the_rest) {
+                run_stop.request_stop();
+            }
             return step_result;
+        };
+
+        // An exception that escaped run_step on a parallel task (past the
+        // command call: logging, bookkeeping) would otherwise be lost in the
+        // future: record it as the step's failure and stop the run.
+        auto record_escaped = [&](size_t i, const std::string& what) {
+            bool stop_the_rest = false;
+            {
+                std::lock_guard lock(results_mutex);
+                auto& r = result.step_results[i];
+                if (r.step_index < 0) {
+                    r.success = false;
+                    r.failure = StepFailure::Command;
+                    r.error_message = "Step failed: " + what;
+                    r.step_index = static_cast<int>(i);
+                    r.command_name = definition.steps[i].command_name;
+                    r.name = definition.steps[i].name.value_or("");
+                }
+                if (!first_failure) {
+                    first_failure = i;
+                    stop_the_rest = true;
+                }
+            }
+            if (stop_the_rest) run_stop.request_stop();
         };
 
         auto wait_all = [&in_flight] {
@@ -520,6 +705,10 @@ namespace Orcha::Workflow {
 
         try {
             for (size_t i = 0; i < step_count; ++i) {
+                // A failure or cancel ended the run: the rest are skipped.
+                if (run_stop.stop_requested()) {
+                    break;
+                }
                 const auto& step = definition.steps[i];
                 log_step_start(step, static_cast<int>(i));
 
@@ -537,13 +726,16 @@ namespace Orcha::Workflow {
                         if (have_slot) ++parallel_running;
                     }
                     if (!have_slot) {
-                        (void)run_step(i);
+                        if (run_stop.stop_requested()) {
+                            break;   // skipped, like the steps after it
+                        }
+                        (void)run_step(i);   // records the timeout
                         continue;
                     }
                     // in_flight is pre-sized and only element i is written
                     // here; tasks read elements < i, so there is no race.
                     in_flight[i] = std::async(std::launch::async,
-                                              [run_step, context, i, &parallel_running, &slots_mutex, &slot_freed] {
+                                              [run_step, record_escaped, context, i, &parallel_running, &slots_mutex, &slot_freed] {
                         // The slot is released however the step ends; the
                         // frame outlives the task (wait_all() before return).
                         struct Release {
@@ -551,7 +743,13 @@ namespace Orcha::Workflow {
                             ~Release() { { std::lock_guard l(m); --running; } cv.notify_all(); }
                         } release{parallel_running, slots_mutex, slot_freed};
                         ExecutionContext::Scope scope(context);
-                        (void)run_step(i);
+                        try {
+                            (void)run_step(i);
+                        } catch (const std::exception& ex) {
+                            record_escaped(i, ex.what());
+                        } catch (...) {
+                            record_escaped(i, "unknown error");
+                        }
                     }).share();
                     continue;
                 }
@@ -563,21 +761,43 @@ namespace Orcha::Workflow {
                 }
             }
         } catch (...) {
-            wait_all();   // tasks reference locals of this frame
+            run_stop.request_stop();   // don't wait for siblings to finish on their own
+            wait_all();                // tasks reference locals of this frame
             throw;
         }
         wait_all();
 
         // All tasks have finished: no more concurrent access to the results.
+        // Steps that never started are reported as skipped, with the reason.
+        std::string skip_reason = "Not run: the run was cancelled";
+        if (first_failure && result.step_results[*first_failure].failure != StepFailure::Cancelled) {
+            skip_reason = "Not run: step " + std::to_string(*first_failure + 1) +
+                (result.step_results[*first_failure].failure == StepFailure::Timeout ? " timed out" : " failed");
+        }
+        for (size_t i = 0; i < step_count; ++i) {
+            auto& r = result.step_results[i];
+            if (r.step_index < 0 || r.skipped) {
+                r.skipped = true;
+                r.success = false;
+                r.failure = StepFailure::Cancelled;
+                r.step_index = static_cast<int>(i);
+                r.command_name = definition.steps[i].command_name;
+                r.name = definition.steps[i].name.value_or("");
+                r.error_message = skip_reason;
+            }
+        }
         result.success = std::ranges::all_of(result.step_results,
             [](const auto& r) { return r.success; });
         if (!result.success) {
-            for (const auto& r : result.step_results) {
-                if (!r.success && !r.error_message.empty()) {
-                    result.error_message = r.error_message;
-                    break;
-                }
-            }
+            // The run failed because of the first step to fail, not because
+            // of the steps that were cancelled or skipped after it.
+            result.error_message = first_failure
+                ? result.step_results[*first_failure].error_message
+                : std::string("Cancelled");
+            // Cancelled only if the cancel came first: a run that failed and
+            // was cancelled afterwards (say, while siblings stopped) failed.
+            result.cancelled = !first_failure ||
+                               result.step_results[*first_failure].failure == StepFailure::Cancelled;
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.

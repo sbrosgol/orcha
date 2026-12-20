@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <cstdint>
 #include "../core/ICommandRegistry.hpp"
 #include "../core/ICommand.hpp"
 #include "../core/Result.hpp"
@@ -63,6 +64,34 @@ namespace Orcha::Workflow {
         }
     };
 
+    /// Longest accepted timeout_ms (365 days): far below where adding it to a
+    /// clock would overflow.
+    inline constexpr std::int64_t kMaxTimeoutMs = 365LL * 24 * 60 * 60 * 1000;
+
+    /**
+     * @brief Parse a workflow or step "timeout_ms": an integer number of
+     *        milliseconds; zero or negative means no limit.
+     * @throws std::invalid_argument for a non-integer or a value above
+     *         kMaxTimeoutMs (never narrowed or wrapped).
+     */
+    [[nodiscard]] inline std::int64_t parse_timeout_ms(const Json& value, const std::string& where) {
+        const auto out_of_range = [&] {
+            return std::invalid_argument("'" + where + "' must be at most " +
+                                         std::to_string(kMaxTimeoutMs) + " ms (365 days)");
+        };
+        if (!value.is_number_integer()) {
+            throw std::invalid_argument("'" + where + "' must be an integer number of milliseconds");
+        }
+        if (value.is_number_unsigned()) {
+            const auto ms = value.get<std::uint64_t>();
+            if (ms > static_cast<std::uint64_t>(kMaxTimeoutMs)) throw out_of_range();
+            return static_cast<std::int64_t>(ms);
+        }
+        const auto ms = value.get<std::int64_t>();
+        if (ms > kMaxTimeoutMs) throw out_of_range();
+        return ms;
+    }
+
     /**
      * @struct WorkflowStepResult
      * @brief Result of executing a single workflow step.
@@ -76,6 +105,9 @@ namespace Orcha::Workflow {
         int step_index = -1;
         StepFailure failure = StepFailure::None;   // Not serialized
         std::optional<StepRollback> rollback;      // Set when the run was rolled back
+        /// Never started: an earlier failure or a cancel ended the run first
+        /// (error_message says which). success is false.
+        bool skipped = false;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
@@ -93,6 +125,9 @@ namespace Orcha::Workflow {
             }
             if (rollback) {
                 obj["rollback"] = rollback->to_json();
+            }
+            if (skipped) {
+                obj["skipped"] = true;
             }
             return obj;
         }
@@ -129,83 +164,41 @@ namespace Orcha::Workflow {
         Json params;
         bool parallel = false;
         std::optional<std::string> name;  // Optional step name for reference
-        std::optional<int> timeout_ms;    // Per-step limit; <= 0 means none
+        std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
     };
+
+    struct WorkflowDefinition;
+
+    /**
+     * @brief Why the placeholders of @p definition cannot all resolve, or
+     *        nullopt if they can: every {{stepN.output...}} must name an
+     *        earlier step (N counts from 1) and every
+     *        {{steps.<name>.output...}} a name an earlier step has.
+     */
+    [[nodiscard]] std::optional<std::string> reference_error(const WorkflowDefinition& definition);
 
     /**
      * @struct WorkflowDefinition
+     * from_json() and reference_error() are defined in WorkflowEngine.cpp:
+     * use them from targets that link the `workflow` library.
      * @brief Complete workflow definition.
      */
     struct WorkflowDefinition {
         std::string name;
         std::string description;
         std::vector<WorkflowStep> steps;
-        std::optional<int> timeout_ms;    // Whole-run limit; <= 0 means none
+        std::optional<std::int64_t> timeout_ms;  // Whole-run limit; <= 0 means none
         RollbackStrategy rollback = RollbackStrategy::None;
         bool circuit_breaker = false;     // Consult per-command circuit breakers
 
         /**
          * @brief Build from JSON.
-         * @throws std::invalid_argument for an invalid "rollback" or
-         *         "circuit_breaker" setting; nlohmann exceptions for wrongly
-         *         typed fields.
+         * @throws std::invalid_argument for an invalid "timeout_ms",
+         *         "rollback" or "circuit_breaker" setting or a placeholder
+         *         that refers to no earlier step (see reference_error());
+         *         nlohmann exceptions for other wrongly typed fields.
          */
-        static WorkflowDefinition from_json(const Json& json) {
-            WorkflowDefinition def;
-
-            if (json.contains("name")) {
-                def.name = json.at("name").get<std::string>();
-            }
-            if (json.contains("description")) {
-                def.description = json.at("description").get<std::string>();
-            }
-            if (json.contains("timeout_ms")) {
-                def.timeout_ms = json.at("timeout_ms").get<int>();
-            }
-            if (json.contains("rollback")) {
-                const auto& rb = json.at("rollback");
-                if (!rb.is_string()) {
-                    throw std::invalid_argument(
-                        "'rollback' must be a string: none, reverse or best_effort");
-                }
-                def.rollback = parse_rollback_strategy(rb.get<std::string>());
-            }
-            if (json.contains("circuit_breaker")) {
-                const auto& cb = json.at("circuit_breaker");
-                if (!cb.is_boolean()) {
-                    throw std::invalid_argument("'circuit_breaker' must be true or false");
-                }
-                def.circuit_breaker = cb.get<bool>();
-            }
-
-            if (json.contains("steps") && json.at("steps").is_array()) {
-                for (const auto& step_json : json.at("steps")) {
-                    WorkflowStep step;
-
-                    if (step_json.contains("command")) {
-                        step.command_name = step_json.at("command").get<std::string>();
-                    }
-                    if (step_json.contains("params")) {
-                        step.params = step_json.at("params");
-                    } else {
-                        step.params = Json::object();
-                    }
-                    if (step_json.contains("parallel")) {
-                        step.parallel = step_json.at("parallel").get<bool>();
-                    }
-                    if (step_json.contains("name")) {
-                        step.name = step_json.at("name").get<std::string>();
-                    }
-                    if (step_json.contains("timeout_ms")) {
-                        step.timeout_ms = step_json.at("timeout_ms").get<int>();
-                    }
-
-                    def.steps.push_back(step);
-                }
-            }
-
-            return def;
-        }
+        [[nodiscard]] static WorkflowDefinition from_json(const Json& json);
     };
 
     /**
@@ -216,6 +209,9 @@ namespace Orcha::Workflow {
         bool success = false;
         std::vector<WorkflowStepResult> step_results;
         std::string error_message;
+        /// The run ended because it was cancelled (by the user or shutdown),
+        /// not because a step failed first. Not serialized.
+        bool cancelled = false;
 
         [[nodiscard]] Json to_json() const {
             Json arr = Json::array();

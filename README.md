@@ -137,7 +137,8 @@ cp src/orcha/orcha.yaml.example orcha.yaml
 | `POST /workflow/runs/{id}/cancel` | Cancel: a queued run never starts (`200`); a running one stops cooperatively (`202`) |
 
 A run moves through `queued → running → success | failed | cancelled`; a final
-status never changes. Runs a previous server left queued or running are marked
+status never changes. A run is `cancelled` only if the cancel ended it: one in
+which a step had already failed stays `failed`. Runs a previous server left queued or running are marked
 `interrupted` when the next one starts. To wait for the result in one call,
 send `Prefer: wait=<seconds>`: the server answers `200` with the finished run if
 it completes in time (capped by `server.max_wait_ms`), otherwise `202`. The wait
@@ -154,6 +155,28 @@ curl -H "Authorization: Bearer $ORCHA_SERVER_API_TOKEN" -H 'Prefer: wait=30' \
      -d '{"steps":[{"command":"echo","params":{"message":"hi"}}]}' \
      http://localhost:8070/workflow
 ```
+
+A step's parameters can use earlier steps' output: `{{step1.output.field}}`
+(steps count from 1) or `{{steps.<name>.output.field}}` for a step with a
+`name`. A placeholder must refer to a step *before* it; a reference to a later
+step, to itself, to step 0 or to a name no earlier step has makes the
+definition invalid (`400`, and a saved job is refused). A missing field of an
+existing output resolves to an empty string. A step whose referenced step
+failed is not run.
+
+Any step failure ends the run, whether the step is sequential or
+`parallel: true`: steps still running beside it are cancelled (their error
+says `Cancelled: step N failed`), no further step starts, and the run's
+`error` is the failed step's. Steps whose command was never invoked appear in
+`result` with `"skipped": true` and the reason (`Not run: step N failed`,
+`Not run: step N timed out` or `Not run: the run was cancelled`). With
+`rollback`, only steps that completed are rolled back: a step cancelled or
+timed out part-way is not.
+
+Definitions are checked more strictly than in earlier versions (placeholder
+references, integer `timeout_ms`). A saved job that no longer passes fails
+every run; the server logs each such job at startup (`Saved job '…' is no
+longer a valid workflow`) so it can be edited or deleted.
 
 Every run — API, the dashboard's "Run now" and the cron scheduler — goes
 through one bounded queue: `workflow.max_concurrent_runs` (default 4) run at
@@ -189,7 +212,10 @@ the server's memory.
 
 Each step can set `timeout_ms`, and a workflow can set a top-level `timeout_ms`
 for the whole run; steps without their own limit use
-`workflow.default_timeout_ms` (0 = no limit):
+`workflow.default_timeout_ms` (0 = no limit). A `timeout_ms` is an integer
+number of milliseconds, at most 31536000000 (365 days); 0 or a negative value
+means no limit, and anything else (a fraction, a string, a larger number) is
+rejected with 400:
 
 ```json
 {

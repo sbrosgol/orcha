@@ -299,7 +299,8 @@ namespace Orcha::Agent::Routes {
             props["name"] = type_with_desc("string",
                 "Optional step name, referenced as {{steps.<name>.output...}}");
             props["parallel"] = type_with_desc("boolean",
-                "Run concurrently with the following steps");
+                "Run concurrently with the following steps; if it fails, the run "
+                "stops and steps still running beside it are cancelled");
             props["timeout_ms"] = type_with_desc("integer",
                 "Step time limit in ms (default: workflow.default_timeout_ms); "
                 "the step fails as timed out when exceeded");
@@ -352,6 +353,9 @@ namespace Orcha::Agent::Routes {
             value rollback = ref("StepRollback");
             rollback["description"] = "Present when the run failed and \"rollback\" was set";
             props["rollback"] = rollback;
+            props["skipped"] = type_with_desc("boolean",
+                "Present (true) when the step never started because an earlier failure or a "
+                "cancel ended the run; error_message says which");
             s["properties"] = props;
             return s;
         }

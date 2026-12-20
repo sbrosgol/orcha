@@ -133,13 +133,15 @@ namespace Orcha::Tests {
     }
 
     inline void test_placeholder_out_of_range_index() {
+        // An index that overflows is never a crash; it is rejected as an
+        // invalid reference (it used to resolve to an empty string).
         Workflow::WorkflowEngine engine(p0::make_registry());
-        auto out = engine.execute_json(Json{{"steps", Json::array({
-            {{"command", "literal"},
-             {"params", {{"value", "a{{step99999999999999999999.output}}b"}}}}})}});
-        ORCHA_ASSERT(out.is_array() && out.size() == 1);
-        ORCHA_ASSERT(out[0]["success"].get<bool>());
-        ORCHA_ASSERT_EQ(out[0]["output"]["out"].get<std::string>(), std::string("ab"));
+        Workflow::WorkflowDefinition def;
+        def.steps.push_back({"literal", Json{{"value", "a{{step99999999999999999999.output}}b"}}});
+        auto result = engine.execute(def);
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT(result.step_results.empty());
+        ORCHA_ASSERT(result.error_message.find("out of range") != std::string::npos);
         std::cout << "[PASS] test_placeholder_out_of_range_index\n";
     }
 

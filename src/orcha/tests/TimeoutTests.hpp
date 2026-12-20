@@ -179,7 +179,7 @@ namespace Orcha::Tests {
 
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Step timed out after 100 ms"));
-        ORCHA_ASSERT(result.step_results[1].command_name.empty()); // never started
+        ORCHA_ASSERT(result.step_results[1].skipped); // never started
         ORCHA_ASSERT(elapsed >= 100 && elapsed < 1000);
         std::cout << "[PASS] test_step_timeout_cooperative\n";
     }
@@ -240,7 +240,8 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT(result.step_results[0].success);
         ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Workflow timed out after 150 ms"));
-        ORCHA_ASSERT(result.step_results[2].command_name.empty());
+        ORCHA_ASSERT(result.step_results[2].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 timed out"));
         ORCHA_ASSERT(ms_since(start) < 1000);
         std::cout << "[PASS] test_workflow_timeout\n";
     }
@@ -266,12 +267,15 @@ namespace Orcha::Tests {
 
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Cancelled: stopped"));
-        ORCHA_ASSERT(result.step_results[1].command_name.empty());
+        ORCHA_ASSERT(result.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Not run: the run was cancelled"));
         ORCHA_ASSERT(ms_since(start) < 1000);
 
         // Already cancelled: nothing runs at all.
         auto again = engine.execute(def);
-        ORCHA_ASSERT_EQ(again.step_results[0].error_message, std::string("Cancelled"));
+        ORCHA_ASSERT(again.step_results[0].skipped && again.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(again.step_results[0].error_message, std::string("Not run: the run was cancelled"));
+        ORCHA_ASSERT_EQ(again.error_message, std::string("Cancelled"));
         std::cout << "[PASS] test_cancel_running_workflow\n";
     }
 
