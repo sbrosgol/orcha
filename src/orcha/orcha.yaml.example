@@ -85,9 +85,10 @@ workflow:
 # ("secrets": ["db_password"]) and refers to them as {{secrets.db_password}}.
 # Values are read at each run and masked (***) in everything a run stores,
 # returns or logs. Both sources are off unless set; files win over env vars.
-# Anyone who can submit a workflow (API token or admin) can use, and so read,
-# every secret here: put only workflow secrets in it, never the server's own
-# files (refused anyway: server secret, job database, admin account, config).
+# Only stored jobs may declare secrets (POST /workflow refuses them), so only
+# admins, who save jobs, can use them; a job that uses a secret can reveal it.
+# Put only workflow secrets here, never the server's own files (refused
+# anyway: server secret, job database, admin account, config).
 secrets:
   directory: ""                 # one file per secret, e.g. "/run/secrets" (Docker/Kubernetes)
   env_prefix: ""                # e.g. "APP_SECRET_": db_password -> APP_SECRET_DB_PASSWORD (never ORCHA_*)

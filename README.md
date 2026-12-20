@@ -275,7 +275,8 @@ secrets:
   env_prefix: APP_SECRET_      # db_password -> APP_SECRET_DB_PASSWORD
 ```
 
-A workflow lists the secrets it uses and refers to them in step params:
+A stored job lists the secrets its workflow uses and refers to them in step
+params (job definition shown):
 
 ```yaml
 secrets: [db_password]
@@ -308,11 +309,15 @@ steps:
   value (base64, reversed, split) can still reveal it, and a value pasted
   into `shell_exec` text is shell syntax: quote it, or prefer a plugin that
   reads `IStepHost::secret()`.
-- Anyone who can submit a workflow (`server.api_token` on `POST /workflow`,
-  or admin) or save a job can use any secret the server holds by listing it,
-  and so can read it, for example by sending it to a host of their choosing.
-  Secrets are protected from being stored and shown, not from the people who
-  run workflows. Put in `secrets.*` only what those people may use.
+- Only stored jobs may declare `secrets`: `POST /workflow` answers 400 for a
+  definition with the key, so holders of `server.api_token` cannot use them.
+  Jobs are saved by admins (`/api/jobs`), and a job can run another with
+  `run_job`, including one that uses secrets. An admin who saves a job can
+  use any secret the server holds, and so can read it (for example by
+  sending it to a host of their choosing): secrets are protected from being
+  stored and shown, not from admins. Put in `secrets.*` only what they may
+  use. The CLI (`orcha workflow.yaml`) runs on the server's own files and
+  may use them.
 
 Run arguments and outputs often hold secrets, so the run's `inputs` and
 `outputs` are **encrypted at rest** in the job database (AES-256-GCM, with a

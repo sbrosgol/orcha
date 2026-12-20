@@ -54,12 +54,8 @@ idempotency keys, HTTP-first async runs, signed plugins, limits).
   user.)
 - Docker: set `ENV ORCHA_JOBS_DB_PATH` to the data volume, and document
   `secrets.directory=/run/secrets` and `jobs.secret_file` for compose.
-- Secrets, open user decisions:
-  - Who may use server secrets? Today anyone who can submit a workflow (the
-    API token on `POST /workflow`, or admin) can list any secret and so read
-    it (documented). Recommended: only stored jobs (saved by an admin) may
-    declare `secrets`; ad-hoc `/workflow` gets 400, or a config switch.
-    Alternative: a per-secret allowlist of jobs.
+- Secrets: only stored jobs may declare them (user decision 2026-12-20;
+  `POST /workflow` 400). Open user decisions:
   - `{{secrets.x}}` without a `secrets` key stays plain text, as inputs do.
     Should it be a 400 instead (the syntax is new)? Also, a reference over
     128 characters doesn't match and stays text.

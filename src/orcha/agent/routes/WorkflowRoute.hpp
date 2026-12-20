@@ -9,6 +9,8 @@
 // (application/yaml, text/yaml, ...; see agent/HttpBody.hpp). A top-level
 // "arguments" object beside it holds values for the workflow's "inputs"; it is
 // bound (400 "Invalid arguments: ...") and removed before the run is queued.
+// A definition that declares "secrets" is refused (400): server secrets are
+// for stored jobs, which only an admin can save.
 //
 // Runs are asynchronous: POST /workflow answers 202 Accepted with a Location
 // and the queued run. A client that prefers to wait sends `Prefer: wait=<s>`
@@ -167,6 +169,10 @@ namespace Orcha::Agent::Routes {
             } catch (const std::exception& ex) {
                 return reply_error(status::BadRequest,
                                    std::string("Invalid workflow: ") + ex.what());
+            }
+            if (definition->declares_secrets) {
+                return reply_error(status::BadRequest,
+                                   std::string("Invalid workflow: ") + Workflow::kSecretsNeedStoredJob);
             }
             Orcha::Json inputs;
             try {
