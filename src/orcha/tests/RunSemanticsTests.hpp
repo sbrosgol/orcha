@@ -4,7 +4,8 @@
 // Strict timeout_ms parsing; placeholders that refer to no earlier step are
 // rejected, and a step whose referenced step failed never runs. Any failure
 // ends the run: parallel siblings are cancelled, the run reports the step
-// that failed first, and steps that never started are marked skipped.
+// that failed first, and steps that never started are marked skipped. A run
+// that failed stays failed when a cancel arrives afterwards.
 //
 
 #pragma once
@@ -22,6 +23,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace Orcha::Tests {
 
@@ -206,6 +208,54 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_parallel_failure_stops_the_run\n";
     }
 
+    // JobService recorded any non-successful run as cancelled once a cancel
+    // had been requested, even if a step had already failed and the cancel
+    // only arrived while the run was winding down.
+    inline void test_failed_run_stays_failed_when_cancelled_later() {
+        using resilience::step;
+        using namespace std::chrono_literals;
+        resilience::Fixture fx;
+        auto engine = std::make_shared<Workflow::WorkflowEngine>(fx.registry);
+        auto store = std::make_shared<Jobs::SqliteJobStore>(":memory:");
+        Jobs::JobService service(store, [engine] { return engine; });
+
+        // A sibling that ignores cancellation keeps the run busy for 400 ms
+        // after step 2 has failed; the user cancels during that time.
+        Json stubborn = step("undoable", {{"id", "S"}, {"ms", 400}});
+        stubborn["parallel"] = true;
+        const Json wf{{"steps", Json::array({stubborn, step("flaky", {{"n", 1}, {"fail", true}})})}};
+
+        std::stop_source user_cancel;
+        auto running = std::async(std::launch::async, [&] {
+            Workflow::ExecutionContext::Scope scope({{}, user_cancel.get_token()});
+            Jobs::RunRecord run;
+            run.trigger = "api";
+            (void)store->insert_run(run);
+            return service.execute(run, wf);
+        });
+        std::this_thread::sleep_for(150ms);
+        user_cancel.request_stop();
+        const auto failed = running.get();
+        ORCHA_ASSERT_EQ(failed.status, std::string(Jobs::run_status::Failed));
+        ORCHA_ASSERT_EQ(failed.error, std::string("downstream down"));
+
+        // A cancel that comes first still makes the run cancelled.
+        std::stop_source cancel_first;
+        auto waiting = std::async(std::launch::async, [&] {
+            Workflow::ExecutionContext::Scope scope({{}, cancel_first.get_token()});
+            Jobs::RunRecord run;
+            run.trigger = "api";
+            (void)store->insert_run(run);
+            return service.execute(run, Json{{"steps", Json::array({step("wait", {{"ms", 5000}}), step("plain")})}});
+        });
+        std::this_thread::sleep_for(100ms);
+        cancel_first.request_stop();
+        const auto cancelled = waiting.get();
+        ORCHA_ASSERT_EQ(cancelled.status, std::string(Jobs::run_status::Cancelled));
+        ORCHA_ASSERT_EQ(cancelled.error, std::string("Cancelled: stopped"));
+        std::cout << "[PASS] test_failed_run_stays_failed_when_cancelled_later\n";
+    }
+
     inline void run_run_semantics_tests() {
         std::cout << "\n-- Run semantics --\n";
         test_timeout_ms_parsed_strictly();
@@ -213,6 +263,7 @@ namespace Orcha::Tests {
         test_step_never_runs_on_failed_reference();
         test_failure_cancels_parallel_siblings();
         test_parallel_failure_stops_the_run();
+        test_failed_run_stays_failed_when_cancelled_later();
     }
 
 } // namespace Orcha::Tests

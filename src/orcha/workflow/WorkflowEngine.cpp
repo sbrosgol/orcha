@@ -671,6 +671,10 @@ namespace Orcha::Workflow {
             result.error_message = first_failure
                 ? result.step_results[*first_failure].error_message
                 : std::string("Cancelled");
+            // Cancelled only if the cancel came first: a run that failed and
+            // was cancelled afterwards (say, while siblings stopped) failed.
+            result.cancelled = !first_failure ||
+                               result.step_results[*first_failure].failure == StepFailure::Cancelled;
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.

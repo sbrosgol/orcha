@@ -137,7 +137,8 @@ cp src/orcha/orcha.yaml.example orcha.yaml
 | `POST /workflow/runs/{id}/cancel` | Cancel: a queued run never starts (`200`); a running one stops cooperatively (`202`) |
 
 A run moves through `queued → running → success | failed | cancelled`; a final
-status never changes. Runs a previous server left queued or running are marked
+status never changes. A run is `cancelled` only if the cancel ended it: one in
+which a step had already failed stays `failed`. Runs a previous server left queued or running are marked
 `interrupted` when the next one starts. To wait for the result in one call,
 send `Prefer: wait=<seconds>`: the server answers `200` with the finished run if
 it completes in time (capped by `server.max_wait_ms`), otherwise `202`. The wait

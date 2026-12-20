@@ -267,6 +267,9 @@ namespace Orcha::Workflow {
         bool success = false;
         std::vector<WorkflowStepResult> step_results;
         std::string error_message;
+        /// The run ended because it was cancelled (by the user or shutdown),
+        /// not because a step failed first. Not serialized.
+        bool cancelled = false;
 
         [[nodiscard]] Json to_json() const {
             Json arr = Json::array();
