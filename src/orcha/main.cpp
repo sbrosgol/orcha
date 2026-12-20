@@ -61,6 +61,15 @@ namespace fs = std::filesystem;
  * @brief Bootstrap application services into the service locator.
  * @param run_cancel Cancels every workflow run when stopped (shutdown).
  */
+/// The server secret's file (idempotency keys, run input/output encryption):
+/// jobs.secret_file, else beside the job database; empty for an in-memory
+/// database without one (nothing outlives the process then).
+static std::string server_secret_path(const Orcha::Config::IConfiguration& config) {
+    if (auto file = config.get_string("jobs.secret_file", ""); !file.empty()) return file;
+    const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db");
+    return db.empty() || db == ":memory:" ? std::string() : db + ".key";
+}
+
 void bootstrap_services(Orcha::Core::ServiceLocator& services,
                        const Orcha::Config::IConfiguration& config,
                        std::stop_token run_cancel,
@@ -135,10 +144,11 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     // Step idempotency keys stay the same across restarts for a stored run:
     // their secret lives beside the job database (unless that is in memory).
     // CLI runs are never resumed (random run ids), so they create no file.
-    if (const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db");
-        server_mode && db != ":memory:" && !db.empty()) {
+    // jobs.secret_file keeps it elsewhere (another volume, a Docker secret).
+    const auto secret_file = server_secret_path(config);
+    if (server_mode && !secret_file.empty()) {
         engine_options.idempotency_secret =
-            Workflow::load_or_create_idempotency_secret(db + ".key", logger_ptr);
+            Workflow::load_or_create_idempotency_secret(secret_file, logger_ptr);
     }
 
     // Circuit breakers are per command and shared by every engine, so their
@@ -176,9 +186,24 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     }
     job_store->set_max_runs(static_cast<size_t>(
         std::max<int64_t>(0, config.get_int("jobs.max_runs", 10000))));
+    // Run arguments and outputs are stored encrypted, under the same secret
+    // (otherwise the store's own random one: they would not survive a restart,
+    // like an in-memory store's runs).
+    if (job_store->persistent()) {
+        if (!engine_options.idempotency_secret.empty()) {
+            (void)job_store->set_field_secret(engine_options.idempotency_secret);
+        } else if (auto secret = secret_file.empty() ? std::nullopt
+                                                     : Workflow::read_idempotency_secret(secret_file)) {
+            // The CLI shares the database but never creates the secret.
+            (void)job_store->set_field_secret(*secret);
+        } else {
+            job_store->disable_field_storage();
+        }
+    }
     services.register_singleton<Jobs::IJobStore>(job_store);
     auto job_service = std::make_shared<Jobs::JobService>(
         job_store, engine_factory, logger_ptr, run_cancel);
+    job_service->set_max_argument_bytes(engine_options.max_step_output_bytes);
     services.register_singleton<Jobs::JobService>(job_service);
 
     // Every top-level run (API, dashboard, scheduler) is admitted through the
@@ -359,8 +384,13 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
 
     // Jobs saved before a validation rule existed fail every run; say so once.
     for (const auto& bad : job_service->invalid_jobs()) {
-        logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is no longer a valid workflow and "
-                     "every run of it will fail; edit or delete it: " + bad.error);
+        if (bad.schedule_only) {
+            logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is not run by its schedule: " +
+                         bad.error + "; runs started with arguments still work");
+        } else {
+            logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is no longer a valid workflow and "
+                         "every run of it will fail; edit or delete it: " + bad.error);
+        }
     }
 
     // Cron scheduler (Phase 3): fire enabled jobs whose schedule_cron is due.

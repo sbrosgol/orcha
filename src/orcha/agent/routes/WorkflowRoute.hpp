@@ -6,7 +6,9 @@
 //   POST /workflow/runs/{id}/cancel   cancel a queued or running run
 //
 // The workflow is JSON, or YAML when sent with a YAML Content-Type
-// (application/yaml, text/yaml, ...; see agent/HttpBody.hpp).
+// (application/yaml, text/yaml, ...; see agent/HttpBody.hpp). A top-level
+// "arguments" object beside it holds values for the workflow's "inputs"; it is
+// bound (400 "Invalid arguments: ...") and removed before the run is queued.
 //
 // Runs are asynchronous: POST /workflow answers 202 Accepted with a Location
 // and the queued run. A client that prefers to wait sends `Prefer: wait=<s>`
@@ -29,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cctype>
 #include <charconv>
 #include <limits>
@@ -54,12 +57,19 @@ namespace Orcha::Agent::Routes {
      */
     class WorkflowRoute : public IRouteHandler {
     public:
+        /// Binds a request's arguments (JobService::bind_arguments).
+        using Binder = std::function<Orcha::Json(const Workflow::WorkflowDefinition&, const Orcha::Json&)>;
+
         WorkflowRoute(std::shared_ptr<Jobs::RunQueue> runs,
                       std::shared_ptr<Utils::ILogger> logger = nullptr,
-                      WorkflowWaitOptions wait = {})
+                      WorkflowWaitOptions wait = {},
+                      Binder bind = nullptr)
             : runs_(std::move(runs))
             , logger_(std::move(logger))
-            , wait_(wait) {}
+            , wait_(wait)
+            , bind_(bind ? std::move(bind) : Binder([](const Workflow::WorkflowDefinition& d, const Orcha::Json& a) {
+                  return Workflow::bind_inputs(d, a);
+              })) {}
 
         [[nodiscard]] bool can_handle(
             const std::string& method,
@@ -144,15 +154,28 @@ namespace Orcha::Agent::Routes {
             if (!json.is_object() || !json.contains("steps") || !json.at("steps").is_array()) {
                 return reply_error(status::BadRequest, "Invalid workflow: expected a \"steps\" array");
             }
+            // Values for the inputs travel beside the definition, never in it.
+            Orcha::Json arguments(nullptr);
+            if (const auto it = json.find("arguments"); it != json.end()) {
+                arguments = std::move(*it);
+                json.erase("arguments");
+            }
+            std::optional<Workflow::WorkflowDefinition> definition;
             try {
                 // Rejects invalid settings (e.g. "rollback") before anything is queued.
-                (void)Workflow::WorkflowDefinition::from_json(json);
+                definition = Workflow::WorkflowDefinition::from_json(json);
             } catch (const std::exception& ex) {
                 return reply_error(status::BadRequest,
                                    std::string("Invalid workflow: ") + ex.what());
             }
+            Orcha::Json inputs;
+            try {
+                inputs = bind_(*definition, arguments);
+            } catch (const std::exception& ex) {
+                return reply_error(status::BadRequest, std::string("Invalid arguments: ") + ex.what());
+            }
 
-            auto submitted = runs_->submit(std::nullopt, "api", std::move(json));
+            auto submitted = runs_->submit(std::nullopt, "api", std::move(json), "", std::move(inputs));
             if (submitted.is_err()) {
                 return reply_submit_error(submitted.error(), runs_->retry_after());
             }
@@ -213,6 +236,7 @@ namespace Orcha::Agent::Routes {
         std::shared_ptr<Jobs::RunQueue> runs_;
         std::shared_ptr<Utils::ILogger> logger_;
         WorkflowWaitOptions wait_;
+        Binder bind_;
         std::atomic<size_t> waiters_{0};
     };
 

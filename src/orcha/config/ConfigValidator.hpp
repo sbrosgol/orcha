@@ -9,7 +9,9 @@
 #include "ServerConfig.hpp"
 #include "../core/PluginSources.hpp"
 #include "IConfiguration.hpp"
+#include <filesystem>
 #include <functional>
+#include <system_error>
 #include <optional>
 #include <ostream>
 #include <regex>
@@ -308,6 +310,13 @@ namespace Orcha::Config {
                     result.add_warning("workflow.max_concurrent_runs",
                         "Each concurrent run uses its own thread (" + std::to_string(*v) + " configured)",
                         "Runs mostly wait on child processes and network; a few dozen is usually plenty");
+                }
+            }
+            if (auto v = config.get_string("jobs.secret_file"); v && !v->empty()) {
+                std::error_code ec;
+                if (std::filesystem::is_directory(*v, ec)) {
+                    result.add_error("jobs.secret_file", "Is a directory",
+                                     "Name the file that holds (or will hold) the server secret");
                 }
             }
             if (auto v = config.get_int("jobs.max_runs"); v && *v < 0) {

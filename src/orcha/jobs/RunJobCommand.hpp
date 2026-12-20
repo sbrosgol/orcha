@@ -3,7 +3,10 @@
 // (Phase 2 follow-up: job-to-job linking).
 //
 // Usage inside a job definition:
-//   { "command": "run_job", "params": { "job": "<name-or-id>" } }
+//   { "command": "run_job", "params": { "job": "<name-or-id>", "arguments": {...} } }
+//
+// "arguments" (optional) are bound to the job's inputs before its run is
+// created; the job's "outputs" come back as this step's output "outputs".
 //
 // The referenced job runs synchronously; its result is returned as this step's
 // output, so later steps can reference it via {{stepN.output.status}},
@@ -45,6 +48,12 @@ namespace Orcha::Jobs {
             p.required = true;
             p.description = "Name or id of the job to run";
             meta.parameters.push_back(p);
+            Core::CommandParameter args;
+            args.name = "arguments";
+            args.type = "object";
+            args.required = false;
+            args.description = "Values for the job's inputs";
+            meta.parameters.push_back(args);
             return meta;
         }
 
@@ -66,6 +75,10 @@ namespace Orcha::Jobs {
                 return final_error("run_job: required string parameter 'job' is missing");
             }
             const std::string ref = params.at("job").get<std::string>();
+            const Orcha::Json arguments = params.contains("arguments") ? params.at("arguments") : Orcha::Json(nullptr);
+            if (!arguments.is_null() && !arguments.is_object()) {
+                return final_error("run_job: 'arguments' must be an object");
+            }
             auto svc = service_.lock();
             if (!svc) {
                 throw std::runtime_error("run_job: job service is unavailable");
@@ -92,7 +105,11 @@ namespace Orcha::Jobs {
             std::optional<RunRecord> run;
             {
                 Workflow::ExecutionContext::JobFrame frame(job->id);
-                run = svc->run_job(job->id, "nested");
+                try {
+                    run = svc->run_job(job->id, "nested", arguments);
+                } catch (const InvalidArguments& ex) {
+                    return final_error("run_job: invalid arguments for job '" + job->name + "': " + ex.what());
+                }
             }
 
             if (!run) {
@@ -113,6 +130,7 @@ namespace Orcha::Jobs {
             out["run_id"] = run->id;
             out["status"] = run->status;
             out["result"] = run->result;
+            out["outputs"] = run->outputs;
             // Convenience: surface the sub-job's last step output as "last".
             if (run->result.is_array() && run->result.size() > 0) {
                 const auto& arr = run->result;

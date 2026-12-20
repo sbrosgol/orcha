@@ -12,6 +12,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -30,6 +31,10 @@ namespace Orcha::Workflow {
      */
     [[nodiscard]] std::string load_or_create_idempotency_secret(const std::filesystem::path& path,
                                                                 const std::shared_ptr<Utils::ILogger>& logger);
+
+    /// The secret in @p path if it holds a valid one; never creates the file
+    /// (for the CLI, which shares the server's database).
+    [[nodiscard]] std::optional<std::string> read_idempotency_secret(const std::filesystem::path& path);
 
     /**
      * @param step_path The step's position ("3" for the third step; nested

@@ -189,6 +189,89 @@ the same operations for all runs (`POST /api/jobs/{id}/run`,
 reports the queue load and `persistent` (false when the job database could not
 be opened and runs are only kept in memory).
 
+### Inputs and outputs
+
+A workflow can declare **inputs** (values a run is started with) and
+**outputs** (what it returns), like Workflow Foundation's In/OutArguments:
+
+```yaml
+inputs:
+  env: {type: string, description: target environment}   # no default: required
+  replicas: {type: integer, default: 1}
+steps:
+  - command: shell_exec
+    name: build
+    params: {cmd: "make IMAGE_ENV={{inputs.env}}"}
+  - command: http_request
+    params: {url: "https://deploy.example/api", method: POST,
+             body: {replicas: "{{inputs.replicas}}"}}
+outputs:
+  image: "{{steps.build.output.output}}"
+  replicas: "{{inputs.replicas}}"
+```
+
+- **Declarations**: `type` is `string`, `integer`, `number`, `boolean`,
+  `object`, `array` or `any` (the default); an input without `default` is
+  required (`default: null` makes it optional, and then `null` is accepted
+  as a value). Names match
+  `[A-Za-z_][A-Za-z0-9_]*` (at most 64 characters, 100 inputs/outputs).
+- **Values** are passed as `arguments`: a top-level `"arguments": {...}` next
+  to the definition on `POST /workflow` (it is not stored with the definition),
+  a body `{"arguments": {...}}` on `POST /api/jobs/{id}/run` (an empty body uses
+  the defaults), and `"arguments"` in a `run_job` step's params. Values are
+  never converted (`"3"` is a string); a missing required input, an unknown
+  one or a wrong type is `400 Invalid arguments: …` (naming the type it got,
+  never the value) and nothing is queued. The jobs run body may hold only
+  `arguments`; a definition may not hold `arguments` at all. A job with
+  `schedule_cron` must give every input a default (a job saved before this
+  rule is skipped by the scheduler, with a warning). The command-line runner
+  has no way to pass arguments yet: it uses the defaults.
+- **`{{inputs.name}}`** (and `{{inputs.name.field}}`) works in step `params`
+  and `outputs` of a workflow that has an `inputs` key; without one it is
+  plain text, as in earlier versions. In a `run_job` step's `arguments`, a
+  value that is exactly one step placeholder (`"{{steps.build.output.count}}"`)
+  keeps its type too, so a child's typed input can come from a step; elsewhere
+  in params step placeholders are text. A string that is exactly one such placeholder becomes the
+  value with its type (`"{{inputs.replicas}}"` passes the integer `1`); inside
+  a longer string it is substituted as text. Placeholders are substituted
+  once: an argument that looks like a placeholder stays literal.
+- **Outputs** are evaluated after every step succeeded; inside `outputs`,
+  every placeholder that is a whole value keeps its type. They count against
+  the output limits like one more step output; outputs over them fail the run
+  (and roll it back) although every step succeeded: the run's `error` says so.
+  A path that names a missing field gives `null`. A failed or cancelled run
+  has `"outputs": null`.
+- The run resource always has `inputs` (the bound arguments, defaults filled
+  in; `null` when nothing is declared) and `outputs`. A `run_job` step's output
+  carries the child's `outputs`: `{{steps.deploy.output.outputs.image}}`.
+
+Run arguments and outputs often hold secrets, so the run's `inputs` and
+`outputs` are **encrypted at rest** in the job database (AES-256-GCM, with a
+key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_file`), see "Plugin ABI
+3"). What that does and doesn't cover:
+
+- It protects a copy of the database file on its own (a copied `.db`, a dump,
+  a database-only backup). Anyone who also has the key file can read them:
+  keep the key out of database backups, or back it up separately. By default
+  both live together (in Docker, on the data volume); `jobs.secret_file`
+  (`ORCHA_JOBS_SECRET_FILE`) puts the key elsewhere, such as a Docker secret
+  (`/run/secrets/...`; the file must then already hold 64 hex digits, e.g.
+  from `openssl rand -hex 32`, since a read-only path cannot be created).
+- Values are shown in clear to whoever can read the run: admins (`/api/runs`,
+  the dashboard) and API-token holders for runs submitted with
+  `POST /workflow`.
+- Only those two fields are encrypted. Step outputs, errors and the job
+  definition (input defaults) are stored as they are: a step that prints a
+  secret stores it, and a `run_job` step's output, which includes the child's
+  `outputs`, is a step output too.
+- If the key file is lost or replaced, stored arguments and outputs read as
+  `null` (everything else is unaffected), and the server logs an error at
+  startup. The command-line runner uses the key file if it exists and
+  otherwise stores no arguments.
+
+Arguments are substituted verbatim: in a `shell_exec` command line they are
+shell text, so treat them like any other untrusted input.
+
 Run history keeps the last `jobs.max_runs` finished runs (default 10000,
 `0` = unlimited); older ones are pruned automatically.
 
@@ -263,9 +346,10 @@ commands more in their `ExecutionControl`:
   `Idempotency-Key` header, so a retried call takes effect once. The key is
   opaque (`orcha-` and 32 letters/digits, at most 64 characters; don't parse
   it): an HMAC of the run, the step and the command under a server secret
-  kept in `<jobs.db_path>.key` (created when the server first starts, mode
+  kept in `<jobs.db_path>.key`, or `jobs.secret_file` (created when the server first starts, mode
   0600). Back it up and move it with the database: without it, keys change
-  for runs resumed later. The debug log maps each key to its run and step.
+  for runs resumed later, and stored run arguments and outputs (encrypted
+  with a key derived from it) can no longer be read. The debug log maps each key to its run and step.
 - `max_output_bytes()`, the step's output limit; `shell_exec` and
   `http_request` stop keeping output there instead of at 16 MiB. A plugin
   that stops because of it returns `"output_limit_exceeded": true` with its

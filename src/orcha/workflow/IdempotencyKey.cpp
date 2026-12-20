@@ -50,12 +50,23 @@ namespace Orcha::Workflow {
         return to_hex(bytes.data(), bytes.size());
     }
 
+    std::optional<std::string> read_idempotency_secret(const std::filesystem::path& path) {
+        std::ifstream in(path);
+        if (!in) return std::nullopt;
+        std::string s;
+        std::getline(in, s);
+        if (!plausible_secret(s)) return std::nullopt;
+        return s;
+    }
+
     std::string load_or_create_idempotency_secret(const std::filesystem::path& path,
                                                   const std::shared_ptr<Utils::ILogger>& logger) {
         const auto fallback = [&](const std::string& why) {
             if (logger) {
-                logger->warn("Idempotency key secret " + path.string() + ": " + why +
-                             "; using one for this process only (keys change on restart)");
+                logger->error("Server secret " + path.string() + ": " + why +
+                              "; using one for this process only: idempotency keys change on restart, and "
+                              "run inputs/outputs stored now cannot be read after a restart (nor those "
+                              "stored under the previous secret)");
             }
             return random_idempotency_secret();
         };

@@ -54,6 +54,7 @@ namespace Orcha::Workflow {
             /// {{step0...}}, kPositionOutOfRange if N does not fit.
             std::vector<size_t> positions;
             std::vector<std::string> names;  ///< from {{steps.<name>.output...}}
+            std::vector<std::string> inputs; ///< from {{inputs.<name>...}}
         };
 
         /**
@@ -62,19 +63,29 @@ namespace Orcha::Workflow {
         [[nodiscard]] static References references(const Orcha::Json& input);
 
         /**
-         * @brief Resolve placeholders in a JSON value.
+         * @brief Resolve placeholders in a JSON value, in one pass (text that
+         *        was substituted is never scanned again).
          * @param input Input JSON with placeholders.
          * @param previous_results Results from previous steps.
+         * @param inputs The run's bound inputs, for {{inputs...}} (null: none).
+         * @param typed_steps Whether a string that is exactly one step
+         *        placeholder becomes the referenced value with its type (as
+         *        in "outputs"). A string that is exactly one {{inputs...}}
+         *        placeholder always does; every other placeholder is
+         *        substituted as text.
          * @return JSON with placeholders resolved.
          */
         [[nodiscard]] static Orcha::Json resolve(
             const Orcha::Json& input,
-            const std::vector<WorkflowStepResult>& previous_results);
+            const std::vector<WorkflowStepResult>& previous_results,
+            const Orcha::Json& inputs = Orcha::Json(nullptr),
+            bool typed_steps = false);
 
     private:
         [[nodiscard]] static std::string resolve_string(
             const std::string& input,
-            const std::vector<WorkflowStepResult>& previous_results);
+            const std::vector<WorkflowStepResult>& previous_results,
+            const Orcha::Json& inputs);
 
         static void collect_references(const Orcha::Json& input, References& out);
 
@@ -156,7 +167,9 @@ namespace Orcha::Workflow {
         explicit WorkflowEngine(std::shared_ptr<Core::ICommandRegistry> registry);
 
         // IWorkflowEngine interface
-        [[nodiscard]] WorkflowResult execute(const WorkflowDefinition& definition) override;
+        using IWorkflowEngine::execute;
+        [[nodiscard]] WorkflowResult execute(const WorkflowDefinition& definition,
+                                             const Orcha::Json& arguments) override;
 
         [[nodiscard]] Orcha::Json execute_json(
             const Orcha::Json& workflow_json) override;

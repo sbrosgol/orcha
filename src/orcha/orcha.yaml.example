@@ -86,5 +86,10 @@ jobs:
   # store (logged as an error, flagged in the dashboard and GET /api/runs).
   db_path: "./orcha-jobs.db"
   max_runs: 10000               # finished runs kept; older ones are pruned (0 = keep all)
+  # Server secret (step idempotency keys; encryption of run arguments/outputs).
+  # Default: "<db_path>.key". Keep it off the database's volume or backups so a
+  # copy of the database alone reveals nothing (e.g. a Docker secret:
+  # /run/secrets/orcha-key). Back it up: without it stored arguments read as null.
+  # secret_file: "/run/secrets/orcha-key"
   scheduler_enabled: true       # run due jobs (schedule_cron) on a timer
   scheduler_tick_seconds: 30    # how often the scheduler checks (< 60)
