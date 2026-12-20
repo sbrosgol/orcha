@@ -65,6 +65,26 @@ description); prefer argv-style execution. Restrict schemes/hosts for network
 plugins when that is the plugin's job, and never disable TLS verification by
 default.
 
+## Plugins that call an LLM (`ai`, `agent`)
+
+See the AI activities track in the `wf-roadmap` skill. AI plugins are
+**provider-neutral**: Claude, OpenAI, Ollama and the major clouds (Bedrock,
+Vertex, Azure/Foundry) sit behind one adapter interface and one normalized
+result (`text`, `json`, `stop`, `usage`, `provider`, `model`). Steps name a
+server-side provider profile; base URLs and keys come only from server config
+or the environment, never from params, and never appear in step output, logs
+or errors. Write each adapter from its provider's current docs (for Claude,
+load the `claude-api` skill), never from memory: model IDs and request fields
+change often. Use raw HTTP through `HttpClient.hpp` (streamed, bounded by
+`control.remaining()`, cancellable). A refusal or max-tokens stop returns
+`success:false` with a clear message. Validate `output_schema` in Orcha
+whatever the provider, and return the validated JSON object as the output, so
+placeholders can reach its fields. A profile that lacks a feature the step
+needs fails at start; never fall back silently. An
+`agent` plugin never runs tools itself: tool calls go back to the engine as
+allowlisted Orcha commands. Test each protocol adapter against a local fake endpoint (as
+`TimeoutTests` does with a Beast server), never the real API in the suites.
+
 ## Tests
 
 - Unit-test the command class directly where it has logic (parameter

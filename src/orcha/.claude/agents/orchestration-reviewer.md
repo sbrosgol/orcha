@@ -62,7 +62,14 @@ the same on every path?
    what a cron tick does when the queue is full or the previous run of the same
    job is still running (overlap/misfire policy); retention never deletes live
    runs.
-8. **Definitions.** New settings validate type and range in `from_json`
+8. **AI activities** (`ai`/`agent` steps). Output is non-deterministic: it
+   must be recorded and reused on resume, never regenerated. A refusal or
+   `max_tokens` stop is a step failure and is not retried; overloads (429/529)
+   may be. Token spend is bounded per run. An agent's tool calls run as child
+   activities under the run's deadline, limits, breakers and cancellation, and
+   only allowlisted commands can be called. Treat model output and tool
+   results as untrusted input to later steps.
+9. **Definitions.** New settings validate type and range in `from_json`
    (`std::invalid_argument` → 400; a present field of the wrong type is an
    error, never ignored), have a default that keeps existing definitions'
    behaviour, round-trip through YAML and the dashboard editor, and are
@@ -70,7 +77,13 @@ the same on every path?
 
 ## Evaluating a feature proposal
 
-Compare against prior art and say what Orcha should copy and what it must not:
+Orcha is designed as a modern Windows Workflow Foundation: the
+`wf-roadmap` skill holds the phases, the WF concept → Orcha map, the open
+decisions and the optional AI activities track. Start from WF's model
+(composite activities with scopes, CompensableActivity/Confirm,
+CancellationScope, persistence points and bookmarks, tracking) and check the
+proposal fits the phase order and the roadmap's rule: durability by
+checkpoint, never by replay. Then compare against modern prior art and say what Orcha should copy and what it must not:
 retries with backoff and non-retryable errors (Temporal activity options, Step
 Functions `Retry`/`Catch`), conditions/branching (`Choice`, Argo `when`),
 DAG dependencies (Argo DAG, Airflow), fan-out/map, resume from the failed step,

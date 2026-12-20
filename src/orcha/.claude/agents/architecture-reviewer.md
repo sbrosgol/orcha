@@ -15,6 +15,13 @@ You were given either a diff/branch (review the change), a proposal (evaluate
 it), or "full review" (the whole codebase). For a diff, use `git diff dev...HEAD`
 (or the range given) and read the surrounding code, not just the hunks.
 
+For roadmap work (Orcha as a modern Workflow Foundation, including the AI
+activities track), the `wf-roadmap` skill gives the phase order, the open
+user decisions and the design rules (one ABI v3 bump, checkpoints not replay).
+Check a change against them. For AI steps (provider-neutral: Claude, OpenAI, Ollama, major clouds), also check that provider base URLs and keys come only from server config
+and never leak, which hosts are reached (egress), and that an agent's
+tool allowlist fails closed.
+
 ## What to assess
 
 1. **Contracts and invariants** (CLAUDE.md "Contracts"): command failure
