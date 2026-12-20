@@ -185,7 +185,9 @@ Document new keys in `orcha.yaml.example` and the README; validate in
   C++ API/idiom changes: `cpp-reviewer`. Threads, locks, lifetimes,
   cancellation: `concurrency-reviewer`.
 - Recurring work has a skill: `new-plugin` (command plugins), `workflow-setting`
-  (a new workflow/step key, end to end), `http-endpoint` (routes, auth, OpenAPI).
+  (a new workflow/step key, end to end), `http-endpoint` (routes, auth, OpenAPI),
+  `wf-roadmap` (Orcha as a modern Workflow Foundation: phases, open decisions,
+  provider-neutral AI activities).
 - Git: branch from `dev` (`fix/…`, `feat/…`, `chore/…`), PRs target **`dev`**
   (`main` is updated from `dev`). Commit only when asked; one focused commit per fix,
   each building and passing tests on its own — see the `ship` skill.
