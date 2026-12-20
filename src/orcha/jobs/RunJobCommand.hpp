@@ -57,20 +57,25 @@ namespace Orcha::Jobs {
         Orcha::Json execute_with_control(const Orcha::Json& params,
                                          const Core::ExecutionControl& control) override {
             Workflow::ExecutionContext::DeadlineScope inherit(control.deadline());
+            // Errors that another attempt cannot change are final, so a step
+            // with "retry" does not repeat them.
+            const auto final_error = [](const std::string& message) {
+                return Orcha::Json{{"success", false}, {"error", message}, {"retryable", false}};
+            };
+            if (!params.contains("job") || !params.at("job").is_string()) {
+                return final_error("run_job: required string parameter 'job' is missing");
+            }
+            const std::string ref = params.at("job").get<std::string>();
             auto svc = service_.lock();
             if (!svc) {
                 throw std::runtime_error("run_job: job service is unavailable");
             }
-            if (!params.contains("job") || !params.at("job").is_string()) {
-                throw std::runtime_error("run_job: required string parameter 'job' is missing");
-            }
-            const std::string ref = params.at("job").get<std::string>();
 
             // Resolve by id first, then by name.
             auto job = svc->store()->get_job(ref);
             if (!job) job = svc->store()->get_job_by_name(ref);
             if (!job) {
-                throw std::runtime_error("run_job: no job named or with id '" + ref + "'");
+                return final_error("run_job: no job named or with id '" + ref + "'");
             }
 
             // Recursion / cycle guard. The stack lives in the workflow
@@ -78,12 +83,10 @@ namespace Orcha::Jobs {
             // spawn, so `parallel: true` steps cannot bypass it.
             const auto& stack = Workflow::ExecutionContext::job_stack();
             if (std::find(stack.begin(), stack.end(), job->id) != stack.end()) {
-                throw std::runtime_error(
-                    "run_job: cycle detected involving job '" + job->name + "'");
+                return final_error("run_job: cycle detected involving job '" + job->name + "'");
             }
             if (stack.size() >= kMaxDepth) {
-                throw std::runtime_error(
-                    "run_job: maximum nesting depth (" + std::to_string(kMaxDepth) + ") exceeded");
+                return final_error("run_job: maximum nesting depth (" + std::to_string(kMaxDepth) + ") exceeded");
             }
 
             std::optional<RunRecord> run;

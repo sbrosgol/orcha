@@ -304,6 +304,38 @@ namespace Orcha::Agent::Routes {
             props["timeout_ms"] = type_with_desc("integer",
                 "Step time limit in ms (default: workflow.default_timeout_ms); "
                 "the step fails as timed out when exceeded");
+            value retry = value::object();
+            retry["type"] = "object";
+            retry["additionalProperties"] = false;
+            retry["description"] =
+                "Retry the command after a failure of its own (an error, or its own timeout_ms, "
+                "which applies to each attempt), with exponential backoff. Never retried: a cancel, "
+                "the workflow deadline, an output limit, an open circuit, or an output with "
+                "\"retryable\": false. Commands may run more than once: use it only for steps "
+                "that are safe to repeat";
+            value rp = value::object();
+            const auto ranged = [&](const char* type, const char* desc, double lo, double hi, double def) {
+                value v = type_with_desc(type, desc);
+                v["minimum"] = lo;
+                v["maximum"] = hi;
+                v["default"] = def;
+                return v;
+            };
+            rp["max_attempts"] = ranged("integer", "Attempts in all, the first included", 1, 10, 3);
+            rp["initial_delay_ms"] = ranged("integer", "Backoff before the 2nd attempt", 0, 300000, 1000);
+            rp["multiplier"] = ranged("number", "Backoff growth per attempt", 1, 10, 2);
+            rp["max_delay_ms"] = ranged("integer", "Backoff cap (at least initial_delay_ms)", 0, 300000, 30000);
+            value jitter = type_with_desc("string", "full: each backoff is random in [0, delay] (default); none: exact");
+            jitter["enum"] = value::array({"full", "none"});
+            rp["jitter"] = jitter;
+            value retry_on = type_with_desc("array", "Which failures to retry; default [\"error\", \"timeout\"]");
+            retry_on["items"] = value::object({{"type", "string"}, {"enum", value::array({"error", "timeout"})}});
+            retry_on["minItems"] = 1;
+            retry_on["maxItems"] = 2;
+            retry_on["uniqueItems"] = true;
+            rp["retry_on"] = retry_on;
+            retry["properties"] = rp;
+            props["retry"] = retry;
             s["properties"] = props;
             value req = value::array();
             req[0] = "command";
@@ -356,6 +388,21 @@ namespace Orcha::Agent::Routes {
             props["skipped"] = type_with_desc("boolean",
                 "Present (true) when the step never started because an earlier failure or a "
                 "cancel ended the run; error_message says which");
+            props["attempts"] = type_with_desc("integer",
+                "Present for a step with \"retry\" whose command ran: how many times it ran "
+                "(error_message then ends in \" (after N attempts)\" if all failed)");
+            value failed = type_with_desc("array",
+                "Present when a step with \"retry\" was retried: every attempt but the last, "
+                "with the wait that followed it");
+            value fa = value::object();
+            fa["type"] = "object";
+            fa["properties"] = value{{"attempt", type_of("integer")},
+                                     {"failure", value{{"type", "string"}, {"enum", value::array({"error", "timeout"})}}},
+                                     {"error", type_with_desc("string", "At most 512 bytes")},
+                                     {"duration_ms", type_of("integer")},
+                                     {"delay_ms", type_with_desc("integer", "Backoff waited before the next attempt")}};
+            failed["items"] = fa;
+            props["failed_attempts"] = failed;
             s["properties"] = props;
             return s;
         }

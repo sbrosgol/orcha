@@ -22,6 +22,10 @@ than `EchoCommand` (too simple to show the contracts).
   `commands/HttpClient.hpp`; never `popen`, `system`, `sleep` loops or
   synchronous Beast calls (their timeouts don't apply).
 - **Failure**: throw, or return `{"success": false, "error": "<message>"}`.
+  Add `"retryable": false` when repeating the call cannot help (bad input,
+  permission denied, not found): a step with `retry` then stops at once.
+  Steps with `retry` may run your command several times, so say in the
+  manifest/README whether it is safe to repeat.
   Never return a success-looking object for a failure. Distinguish timeout
   from cancellation in the message (see ShellExec).
 - **Validate parameters** up front: required ones present, types checked with

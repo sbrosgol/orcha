@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <future>
 #include <mutex>
+#include <random>
 
 namespace Orcha::Workflow {
 
@@ -107,6 +108,30 @@ namespace Orcha::Workflow {
     }
 
     namespace {
+        /// At most @p max bytes of @p s, never splitting a UTF-8 sequence.
+        std::string utf8_prefix(const std::string& s, std::size_t max) {
+            std::size_t n = std::min(s.size(), max);
+            while (n > 0 && n < s.size() && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+            return s.substr(0, n);
+        }
+
+        /// Backoff before the attempt after @p failed, with the policy's jitter.
+        std::int64_t backoff_delay_ms(const RetryPolicy& retry, int failed) {
+            const std::int64_t base = retry.base_delay_ms(failed);
+            if (!retry.full_jitter || base <= 0) return base;
+            static std::mutex mutex;
+            static std::mt19937_64 rng = [] {
+                try {
+                    return std::mt19937_64{std::random_device{}()};
+                } catch (...) {   // no entropy source: jitter needs none
+                    return std::mt19937_64{static_cast<std::uint64_t>(
+                        std::chrono::steady_clock::now().time_since_epoch().count())};
+                }
+            }();
+            std::lock_guard lock(mutex);
+            return std::uniform_int_distribution<std::int64_t>(0, base)(rng);
+        }
+
 
         // {{stepN.output.a.b}}  -> group 1 = N
         // {{steps.<name>.output.a.b}} -> group 2 = name ("steps." prefix avoids
@@ -319,6 +344,78 @@ namespace Orcha::Workflow {
 
     } // namespace
 
+    std::int64_t RetryPolicy::base_delay_ms(int failed) const {
+        double delay = static_cast<double>(initial_delay_ms);
+        for (int k = 1; k < failed && delay < static_cast<double>(max_delay_ms); ++k) {
+            delay *= multiplier;
+        }
+        return static_cast<std::int64_t>(std::min(delay, static_cast<double>(max_delay_ms)));
+    }
+
+    RetryPolicy RetryPolicy::from_json(const Json& json, const std::string& where) {
+        if (!json.is_object()) {
+            throw std::invalid_argument("'" + where + "' must be an object");
+        }
+        static const std::vector<std::string> known{"max_attempts", "initial_delay_ms", "multiplier",
+                                                    "max_delay_ms", "jitter", "retry_on"};
+        for (const auto& [key, _] : json.items()) {
+            if (std::find(known.begin(), known.end(), key) == known.end()) {
+                throw std::invalid_argument("'" + where + "' has unknown key '" + key +
+                    "'; expected max_attempts, initial_delay_ms, multiplier, max_delay_ms, jitter, retry_on");
+            }
+        }
+        const auto int_in = [&](const char* key, std::int64_t lo, std::int64_t hi, std::int64_t fallback) {
+            if (!json.contains(key)) return fallback;
+            const auto& v = json.at(key);
+            const auto bad = [&] {
+                return std::invalid_argument("'" + where + "." + key + "' must be an integer from " +
+                                             std::to_string(lo) + " to " + std::to_string(hi));
+            };
+            if (!v.is_number_integer()) throw bad();
+            // Parsed JSON stores non-negative numbers as unsigned.
+            if (v.is_number_unsigned() && v.get<std::uint64_t>() > static_cast<std::uint64_t>(hi)) throw bad();
+            const auto n = v.is_number_unsigned() ? static_cast<std::int64_t>(v.get<std::uint64_t>())
+                                                  : v.get<std::int64_t>();
+            if (n < lo || n > hi) throw bad();
+            return n;
+        };
+        RetryPolicy p;
+        p.max_attempts = static_cast<int>(int_in("max_attempts", 1, kMaxAttempts, p.max_attempts));
+        p.initial_delay_ms = int_in("initial_delay_ms", 0, kMaxDelayMs, p.initial_delay_ms);
+        p.max_delay_ms = int_in("max_delay_ms", 0, kMaxDelayMs,
+                                std::max(p.max_delay_ms, p.initial_delay_ms));
+        if (p.max_delay_ms < p.initial_delay_ms) {
+            throw std::invalid_argument("'" + where + ".max_delay_ms' must be at least initial_delay_ms");
+        }
+        if (json.contains("multiplier")) {
+            const auto& v = json.at("multiplier");
+            if (!v.is_number() || !(v.get<double>() >= 1.0 && v.get<double>() <= 10.0)) {   // NaN fails
+                throw std::invalid_argument("'" + where + ".multiplier' must be a number from 1 to 10");
+            }
+            p.multiplier = v.get<double>();
+        }
+        if (json.contains("jitter")) {
+            const auto& v = json.at("jitter");
+            if (!v.is_string() || (v != "full" && v != "none")) {
+                throw std::invalid_argument("'" + where + ".jitter' must be \"full\" or \"none\"");
+            }
+            p.full_jitter = v == "full";
+        }
+        if (json.contains("retry_on")) {
+            const auto& v = json.at("retry_on");
+            const auto bad = std::invalid_argument("'" + where +
+                ".retry_on' must be a non-empty array of \"error\" and \"timeout\"");
+            if (!v.is_array() || v.empty() || v.size() > 2) throw bad;
+            p.retry_on_error = p.retry_on_timeout = false;
+            for (const auto& e : v) {
+                if (e == "error" && !p.retry_on_error) p.retry_on_error = true;
+                else if (e == "timeout" && !p.retry_on_timeout) p.retry_on_timeout = true;
+                else throw bad;
+            }
+        }
+        return p;
+    }
+
     WorkflowDefinition WorkflowDefinition::from_json(const Json& json) {
         WorkflowDefinition def;
 
@@ -368,6 +465,10 @@ namespace Orcha::Workflow {
                 if (step_json.contains("timeout_ms")) {
                     step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"),
                                                        "steps[" + std::to_string(def.steps.size()) + "].timeout_ms");
+                }
+                if (step_json.contains("retry")) {
+                    step.retry = RetryPolicy::from_json(step_json.at("retry"),
+                                                        "steps[" + std::to_string(def.steps.size()) + "].retry");
                 }
 
                 def.steps.push_back(step);
@@ -509,18 +610,21 @@ namespace Orcha::Workflow {
             return detail.rfind("Cancelled", 0) == 0 ? detail : "Cancelled: " + detail;
         };
 
-        // Runs step i after every step it references has finished, so a
-        // reference to a still-running parallel step never sees a blank result.
-        auto run_step = [&](size_t i) -> WorkflowStepResult {
-            for (size_t dep : deps[i]) {
-                if (in_flight[dep].valid()) {
-                    in_flight[dep].wait();
-                }
-            }
-
+        // One attempt of step i: admission, the command call, the overrun /
+        // cancel classification, output limits and the breaker outcome.
+        struct Attempt {
+            WorkflowStepResult result;
+            bool own_deadline_timed_out = false;   // the step's own limit bound (retryable)
+            bool plugin_says_final = false;        // output said "retryable": false
+            bool invoked = false;                  // the command was called
+            std::size_t counted_output_bytes = 0;  // added to run_output_bytes
+        };
+        auto run_attempt = [&](size_t i, int attempt, std::optional<Orcha::Json>& resolved_params) -> Attempt {
             const auto& step = definition.steps[i];
-            WorkflowStepResult step_result;
-
+            Attempt a;
+            WorkflowStepResult& step_result = a.result;
+            bool& own_deadline_timed_out = a.own_deadline_timed_out;
+            std::size_t& counted_output_bytes = a.counted_output_bytes;
             // The step's deadline is the earlier of its own limit and the run's.
             const milliseconds step_limit = step.timeout_ms && *step.timeout_ms > 0
                 ? milliseconds(*step.timeout_ms) : options_.default_step_timeout;
@@ -546,7 +650,7 @@ namespace Orcha::Workflow {
                 ? &breakers_->get_or_create(step.command_name, options_.circuit_breaker_config)
                 : nullptr;
 
-            if (run_stop.stop_requested()) {
+            if (run_stop.stop_requested() && attempt == 1) {
                 // Stopped before its command was invoked (a dependency it
                 // waited for failed, or its thread started late): skipped,
                 // with the run's reason filled in at the end.
@@ -554,6 +658,13 @@ namespace Orcha::Workflow {
                 step_result.skipped = true;
                 step_result.failure = StepFailure::Cancelled;
                 breaker = nullptr;   // nothing was admitted, nothing to record
+            } else if (run_stop.stop_requested()) {
+                // Stopped between attempts (the backoff wait saw it first
+                // in practice; this covers the race).
+                step_result.success = false;
+                step_result.failure = StepFailure::Cancelled;
+                step_result.error_message = cancel_message("");
+                breaker = nullptr;
             } else if (deadline && step_start >= *deadline) {
                 step_result.success = false;
                 step_result.error_message = timeout_message();
@@ -576,15 +687,16 @@ namespace Orcha::Workflow {
                 // (and still counts against its breaker).
                 bool stopped_before_return = false;
                 try {
-                    Orcha::Json params;
-                    {
+                    if (!resolved_params) {
                         std::lock_guard lock(results_mutex);
-                        params = PlaceholderResolver::resolve(step.params, result.step_results);
-                        executed_params[i] = params;
+                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results);
+                        executed_params[i] = *resolved_params;
                     }
-                    step_result = execute_single_step(step, params, static_cast<int>(i), control);
+                    a.invoked = true;
+                    step_result = execute_single_step(step, *resolved_params, static_cast<int>(i), control);
                     stopped_before_return = run_stop.stop_requested();
                 } catch (const std::exception& ex) {
+                    a.invoked = true;
                     stopped_before_return = run_stop.stop_requested();
                     step_result.success = false;
                     step_result.error_message = ex.what();
@@ -597,10 +709,19 @@ namespace Orcha::Workflow {
                     step_result.success = false;
                     step_result.error_message = timeout_message();
                     step_result.failure = StepFailure::Timeout;
+                    own_deadline_timed_out = !run_deadline_binds;
                 } else if (!step_result.success && stopped_before_return) {
                     step_result.failure = StepFailure::Cancelled;
                     step_result.error_message = cancel_message(step_result.error_message);
                 }
+            }
+
+            // A plugin can mark its failure final ({"success": false,
+            // "retryable": false}); read before the limits may drop the output.
+            if (const auto it = step_result.output.is_object() ? step_result.output.find("retryable")
+                                                              : step_result.output.end();
+                step_result.output.is_object() && it != step_result.output.end() && *it == false) {
+                a.plugin_says_final = true;
             }
 
             // Output size limits. Measured as stored (UTF-8 replaced, as run
@@ -620,6 +741,7 @@ namespace Orcha::Workflow {
                                " (workflow.max_run_output_bytes)";
                     } else {
                         run_output_bytes += bytes;
+                        counted_output_bytes = bytes;
                     }
                 }
                 if (!over.empty()) {
@@ -644,6 +766,109 @@ namespace Orcha::Workflow {
                     case StepFailure::Timeout: breaker->record_failure(); break;
                     default:                   breaker->abandon(); break;
                 }
+            }
+            return a;
+        };
+
+        // Retry only a failure of the command's own: an error, or its own
+        // step deadline; never a cancel, a limit, an open circuit, the run's
+        // or the caller's deadline, or a plugin's "retryable": false.
+        const auto should_retry = [](const RetryPolicy& retry, const Attempt& a, int attempt) {
+            if (attempt >= retry.max_attempts || a.plugin_says_final) return false;
+            return (a.result.failure == StepFailure::Command && retry.retry_on_error) ||
+                   (a.result.failure == StepFailure::Timeout && a.own_deadline_timed_out && retry.retry_on_timeout);
+        };
+
+        // Waits until @p resume_at; false if the run was stopped first.
+        const auto wait_backoff = [&](Clock::time_point resume_at) {
+            std::mutex backoff_mutex;
+            std::condition_variable_any backoff;
+            std::unique_lock lock(backoff_mutex);
+            auto token = run_stop.get_token();
+            (void)backoff.wait_until(lock, token, resume_at, [] { return false; });
+            return !run_stop.stop_requested();
+        };
+
+        // Runs step i after every step it references has finished, so a
+        // reference to a still-running parallel step never sees a blank result.
+        auto run_step = [&](size_t i) -> WorkflowStepResult {
+            for (size_t dep : deps[i]) {
+                if (in_flight[dep].valid()) {
+                    in_flight[dep].wait();
+                }
+            }
+
+            const auto& step = definition.steps[i];
+            std::optional<Orcha::Json> resolved_params;   // resolved once, for every attempt
+            std::vector<FailedAttempt> failed_attempts;   // every command attempt but the last
+            int invoked = 0;
+            Attempt a;
+            for (int attempt = 1;; ++attempt) {
+                const auto attempt_started = Clock::now();
+                a = run_attempt(i, attempt, resolved_params);
+                if (a.invoked) ++invoked;
+                if (!step.retry || !a.invoked || !should_retry(*step.retry, a, attempt)) break;
+
+                const auto delay_ms = backoff_delay_ms(*step.retry, attempt);
+                const auto resume_at = Clock::now() + milliseconds(delay_ms);
+                if (run_deadline && resume_at >= *run_deadline) {
+                    a.result.error_message += inherited_deadline_binds
+                        ? " (no retry: the calling step's deadline would pass during backoff)"
+                        : " (no retry: the workflow deadline would pass during backoff)";
+                    break;
+                }
+                if (definition.circuit_breaker) {
+                    // Don't wait out a backoff only to be refused at the end.
+                    const auto wait = breakers_->get_or_create(step.command_name, options_.circuit_breaker_config)
+                                          .time_until_probe();
+                    if (wait > milliseconds(delay_ms)) {
+                        a.result.error_message += " (no retry: the circuit breaker for '" + step.command_name +
+                                                  "' is open)";
+                        break;
+                    }
+                }
+                // Retrying: this attempt's output is discarded and no longer counts.
+                if (a.counted_output_bytes > 0) {
+                    std::lock_guard lock(results_mutex);
+                    run_output_bytes -= a.counted_output_bytes;
+                }
+                FailedAttempt failed;
+                failed.attempt = attempt;
+                failed.failure = a.result.failure == StepFailure::Timeout ? "timeout" : "error";
+                failed.error = utf8_prefix(a.result.error_message, 512);
+                failed.duration_ms = std::chrono::duration_cast<milliseconds>(Clock::now() - attempt_started).count();
+                failed.delay_ms = delay_ms;
+                failed_attempts.push_back(std::move(failed));
+                if (!wait_backoff(resume_at)) {
+                    // Cancelled during the wait: no further attempt ran.
+                    a = Attempt{};
+                    a.result.success = false;
+                    a.result.failure = StepFailure::Cancelled;
+                    break;
+                }
+            }
+
+            WorkflowStepResult step_result = std::move(a.result);
+            if (step.retry && invoked > 0) {
+                if (!a.invoked && !failed_attempts.empty()) {
+                    // Stopped, timed out or refused before the next attempt
+                    // ran: the last command attempt is the one to report.
+                    const FailedAttempt last = std::move(failed_attempts.back());
+                    failed_attempts.pop_back();
+                    const std::string what = "retry backoff after attempt " + std::to_string(last.attempt) +
+                                             " failed: " + last.error;
+                    if (step_result.failure == StepFailure::Cancelled) {
+                        step_result.error_message = cancel_message(what);
+                    } else {
+                        step_result.error_message += " (after attempt " + std::to_string(last.attempt) +
+                                                     ": " + last.error + ")";
+                    }
+                } else if (!step_result.success && invoked > 1 &&
+                           step_result.failure != StepFailure::Cancelled) {
+                    step_result.error_message += " (after " + std::to_string(invoked) + " attempts)";
+                }
+                step_result.attempts = invoked;
+                step_result.failed_attempts = std::move(failed_attempts);
             }
             step_result.step_index = static_cast<int>(i);
             step_result.command_name = step.command_name;
