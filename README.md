@@ -245,6 +245,51 @@ that blocks. Every plugin must also expand `ORCHA_PLUGIN_ABI_EXPORT()` once;
 plugins built against an older `core/ICommand.hpp` are refused at load time
 and must be rebuilt.
 
+### Retries
+
+A step can retry its command after a failure of its own: an error, or its own
+time limit (`timeout_ms`, else `workflow.default_timeout_ms`), which applies to
+each attempt. The wait between attempts grows
+exponentially and counts against the workflow's `timeout_ms`; a cancel ends it
+at once. A cancel, the workflow deadline (or the calling step's, in a nested
+run), an output limit, an open circuit breaker, an unknown command, invalid
+params and a plugin output with `"retryable": false` are never retried.
+
+```json
+{"command": "http_request", "timeout_ms": 5000, "params": {"url": "https://example.com/hook"},
+ "retry": {"max_attempts": 4, "initial_delay_ms": 500, "max_delay_ms": 8000}}
+```
+
+```yaml
+- command: http_request
+  timeout_ms: 5000
+  params: {url: "https://example.com/hook"}
+  retry: {max_attempts: 4, initial_delay_ms: 500, max_delay_ms: 8000}
+```
+
+| key | default | range |
+|---|---|---|
+| `max_attempts` | 3 | 1-10, the first attempt included |
+| `initial_delay_ms` | 1000 | 0-300000 |
+| `multiplier` | 2 | 1-10 |
+| `max_delay_ms` | 30000 | 0-300000, at least `initial_delay_ms` |
+| `jitter` | `full` | `full` (each wait random in [0, delay]) or `none` |
+| `retry_on` | `["error", "timeout"]` | either or both |
+
+Only the last attempt counts: a step that eventually succeeds is a success
+(and only that attempt is rolled back), and only a final failure ends the
+run. The step result gains `attempts` (how many times the command ran) and,
+if it was retried, `failed_attempts`: every attempt but the last, with its
+error and the wait that followed. A backoff that would outlast the deadline is
+not started. With `circuit_breaker`, each attempt is a breaker call, so a step
+can open its command's circuit by itself; the retries then stop. A retrying
+`parallel` step keeps its `max_parallel_steps` slot while it waits. A sibling's
+failure or a cancel during the wait cancels the step. A `run_job` step that is
+retried starts a new nested run per attempt.
+
+A command may run more than once (a timed-out attempt may still have done its
+work), so retry only steps that are safe to repeat.
+
 ## Rollback and Circuit Breaking
 
 Both are opt-in per workflow:

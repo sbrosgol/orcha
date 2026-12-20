@@ -92,6 +92,20 @@ namespace Orcha::Workflow {
         return ms;
     }
 
+    /// One failed attempt of a step with a retry policy that was retried.
+    struct FailedAttempt {
+        int attempt = 0;            ///< 1-based
+        std::string failure;        ///< "error" or "timeout"
+        std::string error;          ///< At most 512 bytes
+        std::int64_t duration_ms = 0;
+        std::int64_t delay_ms = 0;  ///< Backoff waited before the next attempt
+
+        [[nodiscard]] Json to_json() const {
+            return Json{{"attempt", attempt}, {"failure", failure}, {"error", error},
+                        {"duration_ms", duration_ms}, {"delay_ms", delay_ms}};
+        }
+    };
+
     /**
      * @struct WorkflowStepResult
      * @brief Result of executing a single workflow step.
@@ -108,6 +122,11 @@ namespace Orcha::Workflow {
         /// Never started: an earlier failure or a cancel ended the run first
         /// (error_message says which). success is false.
         bool skipped = false;
+        /// Attempts made, for a step with a retry policy that ran (0 = no
+        /// policy: not serialized).
+        int attempts = 0;
+        /// The retried (non-final) failed attempts, oldest first.
+        std::vector<FailedAttempt> failed_attempts;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
@@ -128,6 +147,14 @@ namespace Orcha::Workflow {
             }
             if (skipped) {
                 obj["skipped"] = true;
+            }
+            if (attempts > 0) {
+                obj["attempts"] = attempts;
+            }
+            if (!failed_attempts.empty()) {
+                Json list = Json::array();
+                for (const auto& a : failed_attempts) list.push_back(a.to_json());
+                obj["failed_attempts"] = std::move(list);
             }
             return obj;
         }
@@ -156,6 +183,32 @@ namespace Orcha::Workflow {
     }
 
     /**
+     * @struct RetryPolicy
+     * @brief A step's "retry" setting: re-run the command after a failure of
+     *        its own (an error, or its own step deadline), with exponential
+     *        backoff. Retried steps run at least once per attempt: only use it
+     *        for commands that are safe to repeat.
+     */
+    struct RetryPolicy {
+        static constexpr int kMaxAttempts = 10;
+        static constexpr std::int64_t kMaxDelayMs = 300000;
+
+        int max_attempts = 3;                ///< Every attempt, the first included
+        std::int64_t initial_delay_ms = 1000;
+        double multiplier = 2.0;
+        std::int64_t max_delay_ms = 30000;
+        bool full_jitter = true;             ///< Uniform in [0, delay]; false = exact
+        bool retry_on_error = true;
+        bool retry_on_timeout = true;
+
+        /// Backoff before attempt @p failed + 1 (without jitter).
+        [[nodiscard]] std::int64_t base_delay_ms(int failed) const;
+
+        /// @throws std::invalid_argument naming @p where for a bad value.
+        [[nodiscard]] static RetryPolicy from_json(const Json& json, const std::string& where);
+    };
+
+    /**
      * @struct WorkflowStep
      * @brief Definition of a single workflow step.
      */
@@ -165,6 +218,7 @@ namespace Orcha::Workflow {
         bool parallel = false;
         std::optional<std::string> name;  // Optional step name for reference
         std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
+        std::optional<RetryPolicy> retry;        // Per attempt: timeout_ms applies to each
     };
 
     struct WorkflowDefinition;

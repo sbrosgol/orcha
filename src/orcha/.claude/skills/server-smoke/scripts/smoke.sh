@@ -137,6 +137,28 @@ start && {
   check "live run left running" running "$(status_of "$live")"
   stop; }
 
+echo "== step retry (JSON and YAML), cancel during backoff"
+start && {
+  retry_body() { printf '{"steps":[{"command":"shell_exec","params":{"cmd":"n=$(cat %s 2>/dev/null || echo 0); echo $((n+1)) > %s; [ $n -ge 2 ]"},"retry":{"max_attempts":4,"initial_delay_ms":50,"jitter":"none"}}]}' "$1" "$1"; }
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$(retry_body "$W/count-json")" "$URL/workflow")
+  check "retried step succeeds on attempt 3 (JSON)" "success 3" "$(printf '%s' "$res" | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["status"],r["result"][0].get("attempts"))')"
+  yaml="steps:
+  - command: shell_exec
+    params: {cmd: \"n=\$(cat $W/count-yaml 2>/dev/null || echo 0); echo \$((n+1)) > $W/count-yaml; [ \$n -ge 2 ]\"}
+    retry: {max_attempts: 4, initial_delay_ms: 50, jitter: none}"
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/yaml' -H 'Prefer: wait=15' --data-binary "$yaml" "$URL/workflow")
+  check "retried step succeeds on attempt 3 (YAML)" "success 3" "$(printf '%s' "$res" | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["status"],r["result"][0].get("attempts"))')"
+  check "bad retry -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"steps":[{"command":"echo","retry":{"max_attempts":0}}]}' "$URL/workflow")"
+  long=$(submit '{"steps":[{"command":"shell_exec","params":{"cmd":"exit 1"},"retry":{"max_attempts":3,"initial_delay_ms":60000}}]}')
+  sleep 0.5
+  t0=$(python3 -c 'import time;print(time.time())')
+  code -X POST "$URL/workflow/runs/$long/cancel" >/dev/null
+  for _ in $(seq 1 30); do [ "$(status_of "$long")" = cancelled ] && break; sleep 0.1; done
+  check "cancel during backoff -> cancelled" cancelled "$(status_of "$long")"
+  check "backoff cancel is prompt" yes "$(python3 -c "import time;print('yes' if time.time()-$t0 < 3 else 'no')")"
+  stop
+}
+
 echo "== a failing step ends the run; stale saved jobs are reported"
 start && {
   body='{"steps":[{"command":"shell_exec","parallel":true,"params":{"cmd":"sleep 20"}},{"command":"shell_exec","params":{"cmd":"exit 3"}},{"command":"echo","params":{"message":"never"}}]}'

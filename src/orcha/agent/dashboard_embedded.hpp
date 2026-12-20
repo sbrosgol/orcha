@@ -383,6 +383,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .outcard .err { color:var(--err); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line);
                     background:color-mix(in srgb,var(--err) 6%,transparent); }
     .outcard .note { color:var(--muted); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line); }
+    .outcard .note ul.attempts { margin:4px 0 0; padding-left:18px; overflow-wrap:anywhere; }
     .outcard.flash { box-shadow:0 0 0 2px var(--accent); transition:box-shadow .2s; }
     .runhd { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px; color:var(--muted); margin-bottom:12px; }
 
@@ -1945,10 +1946,18 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
         const rbLine = (rb && s.rollback.message) ? `<div class="rb${s.rollback.status==='failed'?' err':''}">${icon('undo')}<span>${esc(rb[1][0].toUpperCase()+rb[1].slice(1))}: ${esc(s.rollback.message)}</span></div>` : '';
-        const body=(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+rbLine+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
+        // Steps with "retry": how many attempts ran, and why the earlier ones failed.
+        const attempts = Number.isInteger(s.attempts) && s.attempts>1 ? s.attempts : 0;
+        const failedAttempts = Array.isArray(s.failed_attempts) ? s.failed_attempts : [];
+        const attemptsBadge = attempts ? `<span class="badge plain" title="The command ran ${attempts} times">${attempts} attempts</span>` : '';
+        // failed_attempts lists every attempt but the last, each followed by its wait.
+        const attemptsLine = failedAttempts.length ? `<div class="note"><span>Earlier attempts:</span><ul class="attempts">${failedAttempts.map(a=>
+            `<li>#${esc(String(a.attempt))} ${a.failure==='timeout'?'timed out':'failed'}${Number.isFinite(a.duration_ms)?` after ${esc(fmtMs(a.duration_ms))}`:''}${a.error?`: ${esc(a.error)}`:''}${Number.isFinite(a.delay_ms)&&a.delay_ms>0?` · retried after ${esc(fmtMs(a.delay_ms))}`:''}</li>`).join('')}</ul></div>` : '';
+        const outLabel = attempts && (out || ok) ? `<div class="note">Output of attempt ${esc(String(attempts))}</div>` : '';
+        const body=(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+attemptsLine+rbLine+outLabel+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
         return `<details class="outcard" id="out-step-${i}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
           <strong title="${esc(s.name||s.command||'step')}">${esc(s.name||s.command||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||'')}</span>`:''}
-          <span class="sbadges">${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
+          <span class="sbadges">${attemptsBadge}${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
       }).join('');
     }
 
@@ -2302,6 +2311,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const chips=[];
       if(extra.parallel===true) chips.push('<span class="tag" title="Runs concurrently with the following steps (edit in JSON)">parallel</span>');
       if(Number(extra.timeout_ms)>0) chips.push(`<span class="tag" title="Step time limit (edit in JSON)">${icon('clock')}${esc(fmtMs(extra.timeout_ms))}</span>`);
+      if(extra.retry && typeof extra.retry==='object'){
+        const n=Number.isInteger(extra.retry.max_attempts) ? extra.retry.max_attempts : 3;
+        chips.push(`<span class="tag" title="Retried on failure: the command may run up to ${esc(String(n))} times (edit in JSON)">retry ×${esc(String(n))}</span>`);
+      }
       return chips.join('');
     }
     function renderParamField(i, p, value){

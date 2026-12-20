@@ -145,7 +145,14 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   config before anything starts; errors exit 2. New error rules must only
   reject values that are already unusable.
 - **Per-workflow settings**: `timeout_ms`, `"rollback": none|reverse|best_effort`,
-  `"circuit_breaker": true`; per step `timeout_ms`, `parallel`, `name`. Invalid
+  `"circuit_breaker": true`; per step `timeout_ms`, `parallel`, `name`,
+  `retry` (own failures only — `Command` or the step's own timeout; never a
+  cancel, the run/caller deadline, `Limit`, `CircuitOpen`, `NotFound`,
+  `Validation` or `"retryable": false`; only the final attempt counts for
+  failure/rollback/output bytes; each attempt is a breaker call; backoff waits
+  on the run's stop token and deadline and keeps the parallel slot; a stop
+  during backoff makes the step `Cancelled`, the one exception to "a failure
+  counts as a cancel only if the stop came first"). Invalid
   settings throw `std::invalid_argument` from `WorkflowDefinition::from_json`
   (routes answer 400), as do mistyped job fields from `JobDefinition::from_json`
   (never skip a present field of the wrong type). The dashboard editor must
