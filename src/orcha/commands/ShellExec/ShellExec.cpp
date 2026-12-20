@@ -42,6 +42,9 @@ public:
                 result["error"]     = run.timed_out
                     ? "Timed out; process terminated"
                     : "Cancelled; process terminated";
+                if (run.output_truncated) {
+                    result["output_truncated"] = true;
+                }
                 return result;
             }
 

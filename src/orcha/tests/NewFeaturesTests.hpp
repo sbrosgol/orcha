@@ -19,6 +19,7 @@
 #include "ShutdownTests.hpp"
 #include "ResilienceTests.hpp"
 #include "RunSemanticsTests.hpp"
+#include "LimitsTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -315,6 +316,9 @@ server:
 
         // Run semantics on failure paths
         run_run_semantics_tests();
+
+        // Per-run resource limits
+        run_limits_tests();
 
         // Async runs
         run_run_queue_tests();
