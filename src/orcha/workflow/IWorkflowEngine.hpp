@@ -161,6 +161,17 @@ namespace Orcha::Workflow {
         std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
     };
 
+    struct WorkflowDefinition;
+
+    /**
+     * @brief Why the placeholders of @p definition cannot all resolve, or
+     *        nullopt if they can: every {{stepN.output...}} must name an
+     *        earlier step (N counts from 1) and every
+     *        {{steps.<name>.output...}} a name an earlier step has.
+     *        Defined in WorkflowEngine.cpp.
+     */
+    [[nodiscard]] std::optional<std::string> reference_error(const WorkflowDefinition& definition);
+
     /**
      * @struct WorkflowDefinition
      * @brief Complete workflow definition.
@@ -176,8 +187,9 @@ namespace Orcha::Workflow {
         /**
          * @brief Build from JSON.
          * @throws std::invalid_argument for an invalid "timeout_ms",
-         *         "rollback" or "circuit_breaker" setting; nlohmann exceptions
-         *         for other wrongly typed fields.
+         *         "rollback" or "circuit_breaker" setting or a placeholder
+         *         that refers to no earlier step (see reference_error());
+         *         nlohmann exceptions for other wrongly typed fields.
          */
         static WorkflowDefinition from_json(const Json& json) {
             WorkflowDefinition def;
@@ -234,6 +246,9 @@ namespace Orcha::Workflow {
                 }
             }
 
+            if (auto error = reference_error(def)) {
+                throw std::invalid_argument(*error);
+            }
             return def;
         }
     };

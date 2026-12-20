@@ -192,9 +192,8 @@ namespace Orcha::Workflow {
             const auto& re = placeholder_pattern();
             for (std::sregex_iterator it(str.begin(), str.end(), re), end; it != end; ++it) {
                 if ((*it)[1].matched) {
-                    if (auto pos = parse_position((*it)[1])) {
-                        out.positions.push_back(*pos);
-                    }
+                    // 0 stands for an unusable position ({{step0...}}, overflow).
+                    out.positions.push_back(parse_position((*it)[1]).value_or(0));
                 } else {
                     out.names.push_back((*it)[2].str());
                 }
@@ -308,6 +307,30 @@ namespace Orcha::Workflow {
 
     } // namespace
 
+    std::optional<std::string> reference_error(const WorkflowDefinition& definition) {
+        for (size_t i = 0; i < definition.steps.size(); ++i) {
+            const auto refs = PlaceholderResolver::references(definition.steps[i].params);
+            const std::string where = "steps[" + std::to_string(i) + "]";
+            for (size_t pos : refs.positions) {
+                if (pos == 0 || pos > i) {
+                    return where + " refers to step " + std::to_string(pos) +
+                           " ({{step" + std::to_string(pos) + ".output...}}), which is not an earlier step: "
+                           "placeholders count steps from 1 and can only use the output of steps before them";
+                }
+            }
+            for (const auto& name : refs.names) {
+                const bool earlier = std::any_of(definition.steps.begin(),
+                                                 definition.steps.begin() + static_cast<std::ptrdiff_t>(i),
+                                                 [&](const WorkflowStep& s) { return s.name == name; });
+                if (!earlier) {
+                    return where + " refers to step '" + name + "' ({{steps." + name +
+                           ".output...}}), but no earlier step has that name";
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     WorkflowResult WorkflowEngine::execute(const WorkflowDefinition& definition) {
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
@@ -345,6 +368,13 @@ namespace Orcha::Workflow {
             result.success = false;
             result.error_message = "The workflow has " + std::to_string(step_count) +
                 " steps; the limit is " + std::to_string(options_.max_steps) + " (workflow.max_steps)";
+            if (logger_) logger_->warn(result.error_message);
+            return result;
+        }
+        // Definitions from from_json are already checked; built ones may not be.
+        if (auto error = reference_error(definition)) {
+            result.success = false;
+            result.error_message = "Invalid workflow: " + *error;
             if (logger_) logger_->warn(result.error_message);
             return result;
         }
@@ -412,6 +442,20 @@ namespace Orcha::Workflow {
                 step_result.success = false;
                 step_result.error_message = timeout_message();
                 step_result.failure = StepFailure::Timeout;
+            } else if (const auto failed_dep = [&]() -> std::optional<size_t> {
+                           std::lock_guard lock(results_mutex);
+                           for (size_t dep : deps[i]) {
+                               if (!result.step_results[dep].success) return dep;
+                           }
+                           return std::nullopt;
+                       }()) {
+                // Its input would be a failed step's (empty) output: never run
+                // a step on data that does not exist.
+                step_result.success = false;
+                step_result.failure = StepFailure::Validation;
+                step_result.error_message = "Not run: step " + std::to_string(*failed_dep + 1) +
+                                            " failed, and this step uses its output";
+                breaker = nullptr;
             } else if (breaker && !breaker->allow_request()) {
                 const auto wait = breaker->time_until_probe();
                 step_result.success = false;

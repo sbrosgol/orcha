@@ -1,12 +1,18 @@
 //
 // RunSemanticsTests.hpp - What a run means on its failure paths
 //
-// Strict timeout_ms parsing.
+// Strict timeout_ms parsing; placeholders that refer to no earlier step are
+// rejected, and a step whose referenced step failed never runs.
 //
 
 #pragma once
 
 #include "ResilienceTests.hpp"
+#include "../agent/routes/JobRoute.hpp"
+#include "../agent/routes/WorkflowRoute.hpp"
+#include "../jobs/JobService.hpp"
+#include "../jobs/RunQueue.hpp"
+#include "../jobs/SqliteJobStore.hpp"
 
 #include "Assertions.hpp"
 #include <cstdint>
@@ -66,9 +72,85 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_timeout_ms_parsed_strictly\n";
     }
 
+    // A placeholder that names a later step, itself, step 0 or an unknown
+    // name used to resolve silently to "" (or, for a parallel step, to
+    // whatever had finished by then). Now it is an invalid definition.
+    inline void test_placeholder_references_validated() {
+        using namespace semantics;
+        using resilience::step;
+        const auto wf = [](Json steps) { return Json{{"steps", std::move(steps)}}; };
+        const auto named = [](const std::string& name, Json s) { s["name"] = name; return s; };
+        const auto starts = [](const std::string& msg, const std::string& prefix) {
+            if (msg.rfind(prefix, 0) != 0) throw std::runtime_error("unexpected message: " + msg);
+        };
+
+        starts(parse_error(wf(Json::array({step("plain", {{"x", "{{step2.output}}"}}), step("plain")}))),
+               "steps[0] refers to step 2 ({{step2.output...}}), which is not an earlier step");
+        starts(parse_error(wf(Json::array({step("plain"), step("plain", {{"x", "{{step2.output.a}}"}})}))),
+               "steps[1] refers to step 2");
+        starts(parse_error(wf(Json::array({step("plain", {{"x", "{{step0.output}}"}})}))),
+               "steps[0] refers to step 0");
+        starts(parse_error(wf(Json::array({step("plain", {{"deep", {{"list", Json::array({"{{steps.nope.output}}"})}}}})}))),
+               "steps[0] refers to step 'nope' ({{steps.nope.output...}}), but no earlier step has that name");
+        // A name defined only by a later step does not count.
+        starts(parse_error(wf(Json::array({step("plain", {{"x", "{{steps.late.output}}"}}),
+                                           named("late", step("plain"))}))),
+               "steps[0] refers to step 'late'");
+
+        // Earlier positions and names (duplicates bind to the latest) are fine.
+        ORCHA_ASSERT_EQ(parse_error(wf(Json::array({named("a", step("plain")), named("a", step("plain")),
+                                                    step("plain", {{"x", "{{step1.output}}{{step2.output.k}}{{steps.a.output}}"}})}))),
+                        std::string("<accepted>"));
+
+        // At the HTTP boundary: 400 for a run and for a saved job, nothing queued.
+        resilience::Fixture fx;
+        auto engine = std::make_shared<Workflow::WorkflowEngine>(fx.registry);
+        auto store = std::make_shared<Jobs::SqliteJobStore>(":memory:");
+        auto service = std::make_shared<Jobs::JobService>(store, [engine] { return engine; });
+        auto runs = std::make_shared<Jobs::RunQueue>(service, Jobs::RunQueue::Options{1, 8});
+        const Json bad = wf(Json::array({step("flaky", {{"n", "{{step2.output.ok}}"}}), step("flaky", {{"n", 1}})}));
+        Agent::Routes::WorkflowRoute route(runs);
+        ORCHA_ASSERT_EQ(route.handle(resilience::json_request("POST", "/workflow", bad)).status,
+                        Agent::status::BadRequest);
+        Agent::Routes::JobRoute jobs(service, runs);
+        ORCHA_ASSERT_EQ(jobs.handle(resilience::json_request("POST", "/api/jobs",
+                                                             Json{{"name", "bad"}, {"definition", bad}})).status,
+                        Agent::status::BadRequest);
+        ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
+        ORCHA_ASSERT(store->list_runs(std::nullopt, 10).empty());
+
+        // A definition built in code (not via from_json) fails before any step.
+        Workflow::WorkflowDefinition built;
+        built.steps.push_back({"flaky", Json{{"n", "{{step2.output}}"}}});
+        built.steps.push_back({"flaky", Json{{"n", 1}}});
+        auto result = fx.engine().execute(built);
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT(result.error_message.rfind("Invalid workflow: steps[0] refers to step 2", 0) == 0);
+        ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
+        std::cout << "[PASS] test_placeholder_references_validated\n";
+    }
+
+    // A step referencing a parallel step that failed ran anyway with "" in
+    // place of the missing output.
+    inline void test_step_never_runs_on_failed_reference() {
+        using resilience::step;
+        resilience::Fixture fx;
+        Json failing = step("flaky", {{"n", 1}, {"fail", true}});
+        failing["parallel"] = true;
+        auto result = resilience::run(fx.engine(), Json{{"steps", Json::array({
+            failing, step("flaky", {{"n", "{{step1.output.ok}}"}})})}});
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 1);
+        ORCHA_ASSERT_FALSE(result.step_results[1].success);
+        ORCHA_ASSERT(result.step_results[1].error_message.find("step 1 failed") != std::string::npos);
+        std::cout << "[PASS] test_step_never_runs_on_failed_reference\n";
+    }
+
     inline void run_run_semantics_tests() {
         std::cout << "\n-- Run semantics --\n";
         test_timeout_ms_parsed_strictly();
+        test_placeholder_references_validated();
+        test_step_never_runs_on_failed_reference();
     }
 
 } // namespace Orcha::Tests

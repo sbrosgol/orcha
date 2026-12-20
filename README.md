@@ -155,6 +155,14 @@ curl -H "Authorization: Bearer $ORCHA_SERVER_API_TOKEN" -H 'Prefer: wait=30' \
      http://localhost:8070/workflow
 ```
 
+A step's parameters can use earlier steps' output: `{{step1.output.field}}`
+(steps count from 1) or `{{steps.<name>.output.field}}` for a step with a
+`name`. A placeholder must refer to a step *before* it; a reference to a later
+step, to itself, to step 0 or to a name no earlier step has makes the
+definition invalid (`400`, and a saved job is refused). A missing field of an
+existing output resolves to an empty string. A step whose referenced step
+failed is not run.
+
 Every run — API, the dashboard's "Run now" and the cron scheduler — goes
 through one bounded queue: `workflow.max_concurrent_runs` (default 4) run at
 once and `workflow.max_queued_runs` (default 64) may wait. When the queue is
