@@ -24,6 +24,12 @@
 
 namespace Orcha::Jobs {
 
+    /// run_job()'s arguments do not bind to the job's inputs (no run was created).
+    class InvalidArguments : public std::invalid_argument {
+    public:
+        using std::invalid_argument::invalid_argument;
+    };
+
     class JobService {
     public:
         /// Creates a fresh workflow engine per run (engines are not shared across threads).
@@ -43,6 +49,20 @@ namespace Orcha::Jobs {
             , shutdown_(std::move(shutdown)) {}
 
         [[nodiscard]] std::shared_ptr<IJobStore> store() const { return store_; }
+
+        /// Largest bound arguments (workflow.max_step_output_bytes, as the
+        /// engine applies when it binds again).
+        void set_max_argument_bytes(std::size_t bytes) { max_argument_bytes_ = bytes; }
+
+        /**
+         * @brief @p arguments (an object or null) bound to @p definition's
+         *        inputs, for RunQueue::submit (Workflow::bind_inputs).
+         * @throws std::invalid_argument if they do not bind.
+         */
+        [[nodiscard]] Orcha::Json bind_arguments(const Workflow::WorkflowDefinition& definition,
+                                                 const Orcha::Json& arguments) const {
+            return Workflow::bind_inputs(definition, arguments, max_argument_bytes_);
+        }
 
         /**
          * @brief Execute a run that already exists in the store and persist
@@ -70,7 +90,14 @@ namespace Orcha::Jobs {
                 if (def.name.empty()) def.name = name;
                 auto engine = engine_factory_();
                 Workflow::ExecutionContext::RunIdScope run_scope(run.id);
-                auto result = engine->execute(def);
+                auto result = engine->execute(def, run.inputs);
+                // With defaults applied (runs queued without binding, e.g.
+                // by the scheduler); kept as queued if they did not bind.
+                if (!result.inputs.is_null() && result.inputs != run.inputs) {
+                    run.inputs = std::move(result.inputs);
+                    run.inputs_stored = false;
+                }
+                run.outputs = std::move(result.outputs);
 
                 run.status = result.success ? run_status::Success
                            : result.cancelled ? run_status::Cancelled
@@ -96,6 +123,8 @@ namespace Orcha::Jobs {
                                             "; storing its status without it");
                 RunRecord fallback = run;
                 fallback.result = Orcha::Json(nullptr);
+                fallback.outputs = Orcha::Json(nullptr);
+                fallback.inputs_stored = true;   // write nothing more (nothing to seal)
                 fallback.error = (run.error.empty() ? "" : run.error + "; ") +
                                  "the run's result could not be stored";
                 if (store_->update_run(fallback)) run = std::move(fallback);
@@ -110,10 +139,14 @@ namespace Orcha::Jobs {
          * runner slot, under the parent's deadline and cancellation. Top-level
          * runs go through RunQueue instead.
          *
+         * @param arguments Values for the job's inputs (an object, or null).
          * @return The persisted RunRecord, or nullopt if the job does not exist.
+         * @throws InvalidArguments if @p arguments do not bind (before any
+         *         run is stored).
          */
         [[nodiscard]] std::optional<RunRecord> run_job(
-            const std::string& job_id, const std::string& trigger) {
+            const std::string& job_id, const std::string& trigger,
+            const Orcha::Json& arguments = Orcha::Json(nullptr)) {
 
             auto job = store_->get_job(job_id);
             if (!job) {
@@ -121,6 +154,19 @@ namespace Orcha::Jobs {
             }
 
             RunRecord run;
+            // An invalid stored definition is left to execute(), which
+            // records the failed run as before.
+            std::optional<Workflow::WorkflowDefinition> def;
+            try {
+                def = Workflow::WorkflowDefinition::from_json(job->definition);
+            } catch (const std::exception&) {}
+            if (def) {
+                try {
+                    run.inputs = bind_arguments(*def, arguments);
+                } catch (const std::invalid_argument& ex) {
+                    throw InvalidArguments(ex.what());
+                }
+            }
             run.job_id = job_id;
             run.trigger = trigger;
             run.status = run_status::Running;
@@ -135,6 +181,8 @@ namespace Orcha::Jobs {
             std::string id;
             std::string name;
             std::string error;
+            /// Only its schedule cannot run it (a required input).
+            bool schedule_only = false;
         };
 
         /**
@@ -146,12 +194,25 @@ namespace Orcha::Jobs {
             std::vector<InvalidJob> out;
             for (const auto& job : store_->list_jobs()) {
                 try {
-                    (void)Workflow::WorkflowDefinition::from_json(job.definition);
+                    if (auto error = schedule_error(job, Workflow::WorkflowDefinition::from_json(job.definition))) {
+                        out.push_back({job.id, job.name, *error, true});
+                    }
                 } catch (const std::exception& ex) {
                     out.push_back({job.id, job.name, ex.what()});
                 }
             }
             return out;
+        }
+
+        /// Why @p job cannot be scheduled with @p definition (a scheduled run
+        /// supplies no arguments), or nullopt.
+        [[nodiscard]] static std::optional<std::string> schedule_error(
+            const JobDefinition& job, const Workflow::WorkflowDefinition& definition) {
+            if (!job.schedule_cron || job.schedule_cron->empty()) return std::nullopt;
+            if (auto input = Workflow::first_required_input(definition)) {
+                return "job has a schedule but input '" + *input + "' has no default";
+            }
+            return std::nullopt;
         }
 
     private:
@@ -165,6 +226,7 @@ namespace Orcha::Jobs {
         EngineFactory engine_factory_;
         std::shared_ptr<Utils::ILogger> logger_;
         std::stop_token shutdown_;
+        std::size_t max_argument_bytes_ = 1024 * 1024;
     };
 
 } // namespace Orcha::Jobs

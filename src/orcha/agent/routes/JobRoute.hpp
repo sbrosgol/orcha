@@ -8,6 +8,7 @@
 //   PUT    /api/jobs/{id}            update a job        (body: JobDefinition, JSON or YAML)
 //   DELETE /api/jobs/{id}            delete a job
 //   POST   /api/jobs/{id}/run        queue a run of the job -> 202 + run
+//                                    (optional body {"arguments": {...}}, JSON or YAML)
 //   POST   /api/runs/{id}/cancel     cancel a queued or running run
 //   GET    /api/jobs/{id}/runs       run history for a job
 //   GET    /api/runs                 recent runs (all jobs + ad-hoc) + queue stats
@@ -80,7 +81,7 @@ namespace Orcha::Agent::Routes {
                                    "Use GET, PUT or DELETE /api/jobs/{id}");
             }
             if (seg.size() == 4 && seg[3] == "run" && method == "POST") {
-                return run_job(seg[2]);
+                return run_job(request, seg[2]);
             }
             if (seg.size() == 4 && seg[3] == "runs" && method == "GET") {
                 return list_runs(request, seg[2]);
@@ -176,12 +177,45 @@ namespace Orcha::Agent::Routes {
             return reply_error(status::NotFound, "No such job: " + id);
         }
 
-        HttpResponse run_job(const std::string& id) {
+        HttpResponse run_job(const HttpRequest& request, const std::string& id) {
             auto job = service_->store()->get_job(id);
             if (!job) {
                 return reply_error(status::NotFound, "No such job: " + id);
             }
-            auto submitted = runs_->submit(job->id, "manual", job->definition, job->name);
+            // An empty body runs with the defaults; a key other than "arguments" is a 400.
+            Orcha::Json arguments(nullptr);
+            if (request.body.find_first_not_of(" \t\r\n") != std::string::npos) {
+                Orcha::Json body;
+                try {
+                    body = parse_request_body(request);
+                } catch (const std::exception& ex) {
+                    return reply_bad_body(request, ex);
+                }
+                if (!body.is_object()) {
+                    return reply_error(status::BadRequest, "The body must be an object such as {\"arguments\": {...}}");
+                }
+                for (const auto& [key, _] : body.items()) {
+                    if (key != "arguments") {
+                        return reply_error(status::BadRequest, "Unknown field '" + key.substr(0, 64) +
+                                                               "'; the body may only hold \"arguments\"");
+                    }
+                }
+                if (body.contains("arguments")) arguments = body.at("arguments");
+            }
+            // A definition that no longer parses is queued and fails, as before.
+            Orcha::Json inputs;
+            std::optional<Workflow::WorkflowDefinition> definition;
+            try {
+                definition = Workflow::WorkflowDefinition::from_json(job->definition);
+            } catch (const std::exception&) {}
+            if (definition) {
+                try {
+                    inputs = service_->bind_arguments(*definition, arguments);
+                } catch (const std::exception& ex) {
+                    return reply_error(status::BadRequest, std::string("Invalid arguments: ") + ex.what());
+                }
+            }
+            auto submitted = runs_->submit(job->id, "manual", job->definition, job->name, std::move(inputs));
             if (submitted.is_err()) {
                 return reply_submit_error(submitted.error(), runs_->retry_after());
             }
@@ -240,7 +274,11 @@ namespace Orcha::Agent::Routes {
             }
             try {
                 // Same parsing the engine uses at run time (rollback, circuit_breaker, ...).
-                (void)Workflow::WorkflowDefinition::from_json(job.definition);
+                const auto definition = Workflow::WorkflowDefinition::from_json(job.definition);
+                // A scheduled run supplies no arguments.
+                if (auto error = Jobs::JobService::schedule_error(job, definition)) {
+                    return "Invalid job: " + *error;
+                }
             } catch (const std::exception& ex) {
                 return std::string("Invalid job 'definition': ") + ex.what();
             }

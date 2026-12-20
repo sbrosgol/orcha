@@ -29,7 +29,7 @@ namespace Orcha::Jobs {
 
     Core::Result<RunRecord, RunQueue::SubmitError> RunQueue::submit(
         std::optional<std::string> job_id, std::string trigger,
-        Json definition, std::string name) {
+        Json definition, std::string name, Json inputs) {
         using R = Core::Result<RunRecord, SubmitError>;
 
         {
@@ -50,6 +50,7 @@ namespace Orcha::Jobs {
         run.job_id = std::move(job_id);
         run.trigger = std::move(trigger);
         run.status = run_status::Queued;
+        run.inputs = std::move(inputs);
         const bool stored = service_->store()->insert_run(run);
 
         Entry entry{run, std::move(definition), std::move(name), std::make_shared<Tracker>()};

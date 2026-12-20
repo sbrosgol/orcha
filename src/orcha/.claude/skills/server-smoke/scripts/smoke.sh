@@ -159,6 +159,36 @@ start && {
   stop
 }
 
+echo "== workflow inputs/outputs: arguments, typed outputs, encrypted at rest"
+start && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  body='{"inputs":{"name":{"type":"string"},"n":{"type":"integer","default":2}},"steps":[{"command":"shell_exec","name":"greet","params":{"cmd":"echo hello-{{inputs.name}}"}}],"outputs":{"greeting":"{{steps.greet.output.output}}","n":"{{inputs.n}}"},"arguments":{"name":"sm0kesecret"}}'
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$body" "$URL/workflow")
+  check "inputs run succeeded" success "$(echo "$res" | jq_ 'd["status"]')"
+  check "inputs bound with defaults" "{'n': 2, 'name': 'sm0kesecret'}" "$(echo "$res" | jq_ 'd["inputs"]')"
+  check "typed output" 2 "$(echo "$res" | jq_ 'd["outputs"]["n"]')"
+  check "key file created 0600" 600 "$(stat -f %Lp "$W/orcha-jobs.db.key" 2>/dev/null || stat -c %a "$W/orcha-jobs.db.key")"
+  check "argument not stored in clear" no "$(sqlite3 "$W/orcha-jobs.db" 'select inputs||outputs from runs' | grep -q sm0kesecret && echo yes || echo no)"
+  check "bad argument -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"inputs":{"x":{"type":"integer"}},"steps":[{"command":"echo"}],"arguments":{"x":"3"}}' "$URL/workflow")"
+  yaml=$'inputs:\n  who: {type: string, default: "yes"}\nsteps:\n  - command: shell_exec\n    params: {cmd: "echo {{inputs.who}}"}\noutputs:\n  out: "{{step1.output.output}}"\n'
+  yres=$(curl -s --max-time 20 -H 'Content-Type: application/yaml' -H 'Prefer: wait=15' --data-binary "$yaml" "$URL/workflow")
+  check "YAML inputs: quoted yes stays a string" yes "$(echo "$yres" | jq_ 'd["inputs"]["who"]')"
+  id=$(echo "$res" | jq_ 'd["id"]')
+  stop
+  start_in "$W" && {
+    check "inputs readable after restart" sm0kesecret "$(curl -s --max-time 5 "$URL/workflow/runs/$id" | jq_ 'd["inputs"]["name"]')"
+    stop
+  }
+}
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/secrets"
+start_in "$W" ORCHA_JOBS_SECRET_FILE=./secrets/server.key && {
+  check "jobs.secret_file used" yes "$([ -s "$W/secrets/server.key" ] && echo yes || echo no)"
+  check "no key beside the database" no "$([ -e "$W/orcha-jobs.db.key" ] && echo yes || echo no)"
+  stop
+}
+(cd "$W" && env ORCHA_SERVER_PORT=$PORT ORCHA_JOBS_SECRET_FILE=./secrets "$BIN" </dev/null >"$W/dir.log" 2>&1)
+check "secret_file a directory exits 2" 2 "$?"
+
 echo "== a failing step ends the run; stale saved jobs are reported"
 start && {
   body='{"steps":[{"command":"shell_exec","parallel":true,"params":{"cmd":"sleep 20"}},{"command":"shell_exec","params":{"cmd":"exit 3"}},{"command":"echo","params":{"message":"never"}}]}'

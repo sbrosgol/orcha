@@ -83,7 +83,12 @@ namespace Orcha::Agent {
                 std::chrono::milliseconds(server_config_.max_wait_ms),
                 // Leave at least one HTTP worker free for status polls and admin
                 // (with a single worker, nobody may wait).
-                server_config_.worker_threads > 1 ? server_config_.worker_threads - 1 : 0}));
+                server_config_.worker_threads > 1 ? server_config_.worker_threads - 1 : 0},
+                jobs_ ? Routes::WorkflowRoute::Binder(
+                            [jobs = jobs_](const Workflow::WorkflowDefinition& d, const Orcha::Json& a) {
+                                return jobs->bind_arguments(d, a);
+                            })
+                      : Routes::WorkflowRoute::Binder{}));
 
         // Swagger and commands
         router_.register_handler(

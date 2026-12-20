@@ -59,6 +59,7 @@ namespace Orcha::Jobs {
 
         std::shared_ptr<JobService> service_;
         std::shared_ptr<RunQueue> runs_;
+        std::unordered_set<std::string> warned_unbound_;   ///< jobs whose inputs need arguments; mutex_
         std::shared_ptr<Utils::ILogger> logger_;
         std::chrono::seconds tick_;
 

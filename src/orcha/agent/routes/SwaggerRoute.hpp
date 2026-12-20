@@ -364,6 +364,32 @@ namespace Orcha::Agent::Routes {
             props["circuit_breaker"] = type_with_desc("boolean",
                 "Consult per-command circuit breakers: an open circuit fails the step "
                 "without running it. Default false");
+            value input = value::object();
+            input["type"] = "object";
+            value input_type = type_with_desc("string", "Default any");
+            input_type["enum"] = value::array({"string", "integer", "number", "boolean", "object", "array", "any"});
+            input["properties"] = value{{"type", input_type},
+                                        {"default", type_with_desc("object",
+                                            "Any JSON value of the input's type (null allowed); without "
+                                            "a default the input is required")},
+                                        {"description", type_of("string")}};
+            value inputs = type_with_desc("object",
+                "Declared inputs by name ([A-Za-z_][A-Za-z0-9_]*, at most 64 characters, 100 inputs). "
+                "Steps use them as {{inputs.<name>[.field]}}; a string that is exactly one such "
+                "placeholder becomes the value with its type");
+            inputs["additionalProperties"] = input;
+            props["inputs"] = inputs;
+            value outputs = type_with_desc("object",
+                "Output names to values that may hold placeholders ({{stepN.output...}}, "
+                "{{steps.<name>.output...}} for any step, {{inputs...}}); evaluated once after every "
+                "step succeeded, whole-value placeholders keep their type. Held to the output limits");
+            outputs["additionalProperties"] = true;
+            props["outputs"] = outputs;
+            value arguments = type_with_desc("object",
+                "POST /workflow only: values for the inputs (never converted). Removed before the "
+                "definition is stored; bound, with defaults filled in, as the run's inputs");
+            arguments["additionalProperties"] = true;
+            props["arguments"] = arguments;
             s["properties"] = props;
             value req = value::array();
             req[0] = "steps";
@@ -634,6 +660,16 @@ namespace Orcha::Agent::Routes {
             result["description"] = "Per-step results; null until the run finishes";
             props["result"] = result;
             props["error"] = type_of("string");
+            value run_inputs = type_with_desc("object",
+                "The arguments the run was started with, defaults filled in; null when the workflow "
+                "declares no inputs. Stored encrypted");
+            run_inputs["nullable"] = true;
+            props["inputs"] = run_inputs;
+            value run_outputs = type_with_desc("object",
+                "The workflow's evaluated outputs; null unless it succeeded and declares outputs. "
+                "Stored encrypted");
+            run_outputs["nullable"] = true;
+            props["outputs"] = run_outputs;
             value links = value::object();
             links["type"] = "object";
             links["properties"] = value{{"self", type_of("string")}, {"cancel", type_of("string")}};
@@ -967,7 +1003,7 @@ namespace Orcha::Agent::Routes {
             value responses = value::object();
             responses["202"] = json_response("Run accepted (queued or still running); see Location", "RunRecord");
             responses["200"] = json_response("Finished run (only with Prefer: wait)", "RunRecord");
-            responses["400"] = error_response("Invalid JSON/YAML (YAML errors include line and column) or workflow settings");
+            responses["400"] = error_response("Invalid JSON/YAML (YAML errors include line and column), workflow settings, or arguments (Invalid arguments: ...)");
             responses["401"] = error_response("Missing or wrong bearer token");
             responses["413"] = error_response("YAML body larger than 512 KB");
             responses["415"] = error_response("Not application/json or a YAML media type");
@@ -1193,11 +1229,22 @@ namespace Orcha::Agent::Routes {
             value op = value::object();
             op["summary"] = "Run a job now";
             op["description"] =
-                "Queues a run of the job and returns it (202 + Location); poll GET /api/runs/{id}.";
+                "Queues a run of the job and returns it (202 + Location); poll GET /api/runs/{id}. "
+                "An optional body {\"arguments\": {...}} (JSON or YAML) gives values for the job's "
+                "inputs; without one, defaults are used. Other keys are ignored.";
             op["tags"] = tag("Jobs");
             op["security"] = basic_auth_security();
+            value run_body = value::object();
+            run_body["required"] = false;
+            value run_schema = value{{"type", "object"},
+                                     {"properties", value{{"arguments", value{{"type", "object"},
+                                                                              {"additionalProperties", true}}}}}};
+            run_body["content"] = value{{"application/json", value{{"schema", run_schema}}},
+                                        {"application/yaml", value{{"schema", run_schema}}}};
+            op["requestBody"] = run_body;
             value responses = value::object();
             responses["202"] = json_response("Queued run", "RunRecord");
+            responses["400"] = error_response("Invalid body or arguments (Invalid arguments: ...)");
             responses["404"] = error_response("Not found");
             responses["429"] = error_response("Run queue full; retry after Retry-After seconds");
             op["responses"] = responses;

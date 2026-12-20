@@ -65,7 +65,7 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   is part of the ABI too: changing its layout is a bump. It carries the
   attempt, the step's idempotency key (opaque `orcha-…`, an HMAC of run id
   from `ExecutionContext::run_id()`, step, command and purpose under
-  `EngineOptions::idempotency_secret`, kept in `<jobs.db_path>.key`; stable
+  `EngineOptions::idempotency_secret`, kept in `jobs.secret_file` (default `<jobs.db_path>.key`); stable
   across attempts and restarts, rollback gets its own; never document or parse
   its shape), the step's output limit, and whether the command saw the stop
   (shared by copies). The engine calls
@@ -121,10 +121,23 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
 - **Per-run state** (job stack for `run_job`, cancellation token) lives in
   `ExecutionContext`, never in `thread_local` globals. Anything that spawns a
   thread for a step must `capture()` and install a `Scope`.
-- **Placeholders** (`{{stepN.output.x}}`, `{{steps.name.output.x}}`) resolve in a
-  single pass; never re-scan substituted text. Each must refer to an earlier
-  step (`reference_error()`, checked in `from_json` and `execute`); a step whose
-  referenced step failed is not run.
+- **Placeholders** (`{{stepN.output.x}}`, `{{steps.name.output.x}}`,
+  `{{inputs.x}}`) resolve in a single pass; never re-scan substituted text.
+  Each must refer to an earlier step (`reference_error()`, checked in
+  `from_json` and `execute`); a step whose referenced step failed is not run.
+  `{{inputs.x}}` must name a declared input, and is plain text in a
+  definition without an `inputs` key (stored jobs predate it). A string that
+  is exactly one `{{inputs…}}` placeholder becomes the typed value; step refs
+  in params stay text (except inside `run_job`'s `arguments`, typed: user
+  decision); in `outputs` (evaluated once after every step
+  succeeded, held to the output limits, may refer to any step) every
+  whole-value placeholder is typed.
+- **Inputs/arguments**: `bind_inputs()` (never coerces, idempotent, errors name
+  the type and never the value: values may be secrets) runs at submit
+  (`JobService::bind_arguments`, 400 `Invalid arguments: …`) and again in
+  `execute`. Values travel beside definitions (`POST /workflow` `arguments`,
+  `{"arguments"}` run body, `run_job` params), never in them (`from_json`
+  rejects `arguments`). A scheduled job needs a default for every input.
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is
@@ -184,7 +197,7 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `Prefer: wait=N` → 200 if done in time). Nested `run_job` runs inline in the
   parent's slot (never queue it: deadlock) and inherits its deadline and
   cancellation; it cannot be cancelled on its own (409). One response shape: the
-  run resource. Lifecycle `queued → running → success|failed|cancelled`, plus
+  run resource (always with `inputs` and `outputs`, object or null). Lifecycle `queued → running → success|failed|cancelled`, plus
   `interrupted` / `skipped`; final statuses never change (`update_run` only
   touches live rows). A user cancel rolls back (per the workflow's `rollback`);
   only shutdown (`EngineOptions::cancel`) skips rollback. Store I/O never runs
@@ -193,7 +206,13 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `persistent: false`). Rows carry their process's `owner`; only
   `run_server_mode`, after the agent has bound its port, marks other owners'
   live runs `interrupted`. Schema changes go through `migrate_schema()` in a
-  transaction with `PRAGMA user_version`. Serialize stored/sent JSON with the
+  transaction with `PRAGMA user_version` (now 2). A run's `inputs`/`outputs`
+  are always sealed with `FieldCipher` (AES-256-GCM, run id + column as AAD;
+  never stored plain; user decision) under a key derived from the server secret (`jobs.secret_file`, default
+  `<db>.key`),
+  which is therefore a multi-purpose server secret (idempotency keys and
+  field encryption; `meta.field_key_check` detects a replaced key). The CLI
+  reads it but never creates it (else stores no inputs). Serialize stored/sent JSON with the
   UTF-8 `replace` handler (step output may be binary).
 - **Threads**: background loops use `std::jthread` + `condition_variable_any`
   waits on the stop token (no sleep loops); nothing may let an exception escape a
@@ -205,7 +224,7 @@ worker_threads,api_token,max_wait_ms}`, `logging.{file,level,console_output}`,
 `plugins.{directory,auto_reload,scan_interval_ms,denylist_path,
 upload.{enabled,public_keys,max_bytes,directory}}`,
 `admin.{enabled,auth_required,username,password,realm,credentials_file}`,
-`jobs.{db_path,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
+`jobs.{db_path,secret_file,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
 `workflow.{default_timeout_ms, max_concurrent_runs, max_queued_runs,
 max_parallel_steps, max_steps, max_step_output_bytes, max_run_output_bytes,
 circuit_breaker.{failure_threshold,success_threshold,reset_timeout_ms}}`.

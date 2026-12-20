@@ -111,9 +111,12 @@ add_library(jobs STATIC
         jobs/JobScheduler.hpp
         jobs/RunQueue.cpp
         jobs/RunQueue.hpp
+        jobs/FieldCipher.cpp
+        jobs/FieldCipher.hpp
 )
+# OpenSSL: AES-GCM for run arguments/outputs at rest (FieldCipher.hpp does not include it).
 target_link_libraries(jobs PUBLIC core workflow logger
-        unofficial::sqlite3::sqlite3)
+        unofficial::sqlite3::sqlite3 PRIVATE OpenSSL::Crypto)
 
 add_library(agent STATIC
         agent/CommandAgent.cpp

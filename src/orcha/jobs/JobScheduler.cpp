@@ -113,7 +113,28 @@ namespace Orcha::Jobs {
                 last_fired_[job.id] = key;
             }
 
-            auto submitted = runs_->submit(job.id, "schedule", job.definition, job.name);
+            // Defaults only. A job whose inputs cannot bind without arguments
+            // (saved before that was refused) is not queued: warned once.
+            Orcha::Json inputs(nullptr);
+            std::optional<Workflow::WorkflowDefinition> definition;
+            try {
+                definition = Workflow::WorkflowDefinition::from_json(job.definition);
+            } catch (const std::exception&) {}   // queued anyway: the run records why it fails
+            if (definition) {
+                try {
+                    inputs = service_->bind_arguments(*definition, Orcha::Json(nullptr));
+                } catch (const std::exception& ex) {
+                    std::lock_guard lock(mutex_);
+                    if (warned_unbound_.insert(job.id).second && logger_) {
+                        logger_->warn("Scheduler: not running job '" + job.name + "': " + ex.what() +
+                                      " (a scheduled run has no arguments; give the input a default)");
+                    }
+                    continue;
+                }
+                std::lock_guard lock(mutex_);
+                warned_unbound_.erase(job.id);
+            }
+            auto submitted = runs_->submit(job.id, "schedule", job.definition, job.name, std::move(inputs));
             if (submitted.is_ok()) {
                 if (logger_) logger_->info("Scheduler queued job '" + job.name + "' (" + key + ")");
                 ++fired;

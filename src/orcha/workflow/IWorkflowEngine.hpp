@@ -7,6 +7,8 @@
 
 #include "../core/Json.hpp"
 #include <vector>
+#include <map>
+#include <limits>
 #include <string>
 #include <memory>
 #include <optional>
@@ -221,13 +223,37 @@ namespace Orcha::Workflow {
         std::optional<RetryPolicy> retry;        // Per attempt: timeout_ms applies to each
     };
 
+    /**
+     * @struct WorkflowInput
+     * @brief One declared workflow input (WF's InArgument). Required unless
+     *        it has a default (`default: null` makes it optional and null).
+     */
+    struct WorkflowInput {
+        /// string | integer | number | boolean | object | array | any
+        std::string type = "any";
+        std::optional<Json> default_value;
+        std::string description;
+
+        [[nodiscard]] bool required() const { return !default_value.has_value(); }
+        /// Whether @p value has this input's type (never coerced: "3" is a
+        /// string); null too when the default is null.
+        [[nodiscard]] bool accepts(const Json& value) const;
+    };
+
+    /// At most this many inputs and this many outputs per workflow.
+    inline constexpr std::size_t kMaxWorkflowInputs = 100;
+    /// Longest input or output name.
+    inline constexpr std::size_t kMaxInputNameLength = 64;
+
     struct WorkflowDefinition;
 
     /**
      * @brief Why the placeholders of @p definition cannot all resolve, or
      *        nullopt if they can: every {{stepN.output...}} must name an
-     *        earlier step (N counts from 1) and every
-     *        {{steps.<name>.output...}} a name an earlier step has.
+     *        earlier step (N counts from 1), every
+     *        {{steps.<name>.output...}} a name an earlier step has, and every
+     *        {{inputs.<name>...}} a declared input. Placeholders in "outputs"
+     *        may refer to any step.
      */
     [[nodiscard]] std::optional<std::string> reference_error(const WorkflowDefinition& definition);
 
@@ -244,16 +270,41 @@ namespace Orcha::Workflow {
         std::optional<std::int64_t> timeout_ms;  // Whole-run limit; <= 0 means none
         RollbackStrategy rollback = RollbackStrategy::None;
         bool circuit_breaker = false;     // Consult per-command circuit breakers
+        /// Declared inputs ("inputs"), by name; empty = none declared.
+        std::map<std::string, WorkflowInput> inputs;
+        /// Whether the definition has an "inputs" key. Without one,
+        /// "{{inputs...}}" is plain text, as it was before inputs existed.
+        bool declares_inputs = false;
+        /// "outputs": names to values that may hold placeholders, evaluated
+        /// once after every step succeeded; nullopt = none declared.
+        std::optional<Json> outputs;
 
         /**
          * @brief Build from JSON.
          * @throws std::invalid_argument for an invalid "timeout_ms",
-         *         "rollback" or "circuit_breaker" setting or a placeholder
+         *         "rollback", "circuit_breaker", "inputs" or "outputs"
+         *         setting or a placeholder
          *         that refers to no earlier step (see reference_error());
          *         nlohmann exceptions for other wrongly typed fields.
          */
         [[nodiscard]] static WorkflowDefinition from_json(const Json& json);
     };
+
+    /**
+     * @brief Bind @p arguments (an object, or null for none) to the inputs
+     *        @p definition declares: defaults filled in, nothing coerced.
+     *        Idempotent: binding the result again returns it unchanged.
+     * @param max_bytes Largest serialized size of the bound object.
+     * @return The bound object, or null if the workflow declares no inputs.
+     * @throws std::invalid_argument for a non-object, an unknown or mistyped
+     *         argument, a missing required input or an oversized result.
+     */
+    [[nodiscard]] Json bind_inputs(const WorkflowDefinition& definition, const Json& arguments,
+                                   std::size_t max_bytes = std::numeric_limits<std::size_t>::max());
+
+    /// The first input (by name) that has no default, if any: a run that
+    /// supplies no arguments (the scheduler, the CLI) cannot bind it.
+    [[nodiscard]] std::optional<std::string> first_required_input(const WorkflowDefinition& definition);
 
     /**
      * @struct WorkflowResult
@@ -266,6 +317,12 @@ namespace Orcha::Workflow {
         /// The run ended because it was cancelled (by the user or shutdown),
         /// not because a step failed first. Not serialized.
         bool cancelled = false;
+        /// The bound inputs (bind_inputs), or null when none are declared or
+        /// the arguments did not bind. Not serialized.
+        Json inputs = Json(nullptr);
+        /// The evaluated "outputs", or null unless the run succeeded and the
+        /// workflow declares outputs. Not serialized.
+        Json outputs = Json(nullptr);
 
         [[nodiscard]] Json to_json() const {
             Json arr = Json::array();
@@ -308,9 +365,19 @@ namespace Orcha::Workflow {
         /**
          * @brief Execute a workflow synchronously.
          * @param definition The workflow to execute.
+         * @param arguments  Values for its inputs (an object, or null for
+         *                   defaults only); bound with bind_inputs(). If they
+         *                   do not bind, no step runs and the run fails with
+         *                   "Invalid arguments: ...".
          * @return Workflow execution result.
          */
-        [[nodiscard]] virtual WorkflowResult execute(const WorkflowDefinition& definition) = 0;
+        [[nodiscard]] virtual WorkflowResult execute(const WorkflowDefinition& definition,
+                                                     const Json& arguments) = 0;
+
+        /// execute() with no arguments (defaults only).
+        [[nodiscard]] WorkflowResult execute(const WorkflowDefinition& definition) {
+            return execute(definition, Json(nullptr));
+        }
 
         /**
          * @brief Execute a workflow from JSON.

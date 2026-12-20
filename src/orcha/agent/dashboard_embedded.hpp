@@ -474,6 +474,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .hash { font:12px/1.5 var(--mono); word-break:break-all; color:var(--fg-2); }
 
     #toasts { position:fixed; right:20px; bottom:20px; z-index:90; display:flex; flex-direction:column; gap:8px; width:360px; max-width:calc(100vw - 40px); }
+    @media (max-width:820px){ body:has(#runArgs.show, #confirm.show, #modal.show, #upload.show) #toasts { bottom:auto; top:12px; } }
     .toast { --c:var(--info); display:flex; align-items:flex-start; gap:10px; padding:12px 12px 12px 14px; border-radius:10px; background:var(--panel);
              border:1px solid var(--line); box-shadow:var(--shadow-lg); font-size:13px; animation:pop .18s ease-out; border-left:3px solid var(--c); }
     .toast.ok { --c:var(--ok); } .toast.err { --c:var(--err); }
@@ -493,6 +494,11 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .tabs .sp { flex:1; }
     .tabs > .btn { align-self:center; margin-bottom:3px; }
     .field .hint.ok { color:var(--ok); }
+    #raFields textarea.input { min-height:90px; }
+    .req { color:var(--err); margin-left:2px; }
+    .runio { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; margin-bottom:10px; align-items:start; }
+    .runio .outcard { margin-bottom:0; }
+    .runio pre { margin:0; max-height:260px; overflow:auto; }
     #jYaml { white-space:pre; overflow-x:auto; }
     .def-field { position:relative; }
     .def-field .drop-hint { display:none; position:absolute; inset:0; z-index:2; align-items:flex-start; justify-content:center; gap:8px;
@@ -843,6 +849,21 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- ===================== Run arguments ===================== -->
+  <div class="overlay" id="runArgs" role="dialog" aria-modal="true" aria-labelledby="raTitle">
+    <form class="dialog sm" id="raForm" novalidate>
+      <div class="hd"><h2 id="raTitle">Run with arguments</h2><span class="sp"></span>
+        <button type="button" class="btn ghost sm icon" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="bd">
+        <div id="raErr" class="alert err" role="alert" tabindex="-1" style="display:none"><svg class="i"><use href="#i-alert"/></svg><span></span></div>
+        <p class="muted" style="margin-top:0">Values are stored encrypted with the run and shown in its history to admins.</p>
+        <div id="raFields"></div>
+      </div>
+      <div class="ft"><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="raOk"><svg class="i ico"><use href="#i-play"/></svg><svg class="i spin"><use href="#i-loader"/></svg>Run now</button></div>
+    </form>
+  </div>
+
   <!-- ===================== Plugin drawer ===================== -->
   <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drTitle">
     <div class="scrim" data-close></div>
@@ -949,8 +970,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const back = el._returnFocus || lastFocus; el._returnFocus = null;
       if(back && back.isConnected && back.focus) back.focus();
       else if(el.id==='upload') $('uploadPluginBtn').focus();
+      else if(el.id==='runArgs' && $('runJob')) $('runJob').focus();   // the header re-rendered meanwhile
     }
-    function topOverlay(){ return ['confirm','upload','modal','drawer'].map($).find(e=>e.classList.contains('show')); }
+    function topOverlay(){ return ['confirm','runArgs','upload','modal','drawer'].map($).find(e=>e.classList.contains('show')); }
     // Trap Tab inside the top-most overlay; Esc closes it.
     document.addEventListener('keydown', e => {
       const ov=topOverlay();
@@ -1920,14 +1942,20 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const errCls = run.status==='failed' ? 'err' : (run.status==='cancelled' || run.status==='skipped') ? 'info' : '';
       const errIcon = run.status==='failed' ? 'alert' : 'info';
       const runErr = run.error ? `<div class="alert ${errCls}">${icon(errIcon)}<span>${esc(run.error)}</span></div>` : '';
+      // Inputs may hold secrets: collapsed until opened.
+      const ioCard = (label, v) => `<details class="outcard"${label==='Inputs'?'':' open'}><summary>${icon('chev','chev')}<strong>${label}</strong>${label==='Inputs'&&v&&typeof v==='object'?`<span class="muted">${Object.keys(v).length} value${Object.keys(v).length===1?'':'s'}</span>`:''}</summary>`+
+        `<pre${v==null?' class="faint"':''}>${esc(v==null?(label==='Outputs'?'(no outputs)':'(none)'):JSON.stringify(v,null,2))}</pre></details>`;
+      // Shown when the run has inputs or outputs (from the stored run, not the job).
+      const io = (run.inputs!=null || run.outputs!=null)
+        ? `<div class="runio">${run.inputs!=null?ioCard('Inputs',run.inputs):''}${ioCard('Outputs',run.outputs)}</div>` : '';
       if(!steps.length){
-        el.innerHTML=head+(runErr||'<div class="muted">No step output recorded for this run.</div>');
+        el.innerHTML=head+(runErr||'<div class="muted">No step output recorded for this run.</div>')+io;
         return;
       }
       const rbFailed=failedRollbacks(steps);
       const rbAlert = rbFailed ? `<div class="alert err">${icon('undo')}<span>Rollback failed for ${rbFailed} step${rbFailed===1?'':'s'}. The changes they made may still be in place; check them before re-running.</span></div>` : '';
       const defSteps=(state.currentJob && state.currentJob.definition && state.currentJob.definition.steps) || [];
-      el.innerHTML=head+runErr+rbAlert+steps.map((s,i)=>{
+      el.innerHTML=head+runErr+rbAlert+io+steps.map((s,i)=>{
         const rb=rollbackInfo(s.rollback);
         // A step that never started is marked "skipped" with the reason; runs
         // recorded before that marker existed show it as an empty entry.
@@ -1961,23 +1989,127 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       }).join('');
     }
 
+    // The inputs a job's definition declares, or null (none / not an object).
+    function jobInputs(id){
+      const j = state.currentJob && state.currentJob.id===id ? state.currentJob : (state.jobs||[]).find(x=>x.id===id);
+      const inp = j && j.definition && j.definition.inputs;
+      return inp && typeof inp==='object' && !Array.isArray(inp) && Object.keys(inp).length ? inp : null;
+    }
+
+    // Asks for the arguments of a job that declares inputs; resolves to the
+    // arguments object, or null when cancelled. Fields follow each input's type
+    // and start at its default; JSON is checked before sending.
+    let raToken=0;
+    function askArguments(inputs, submit){
+      const kinds = {string:'text', integer:'number', number:'number'};
+      const token = ++raToken;   // a request from an earlier opening must not touch this one
+      const required = d => !(d && typeof d==='object' && Object.prototype.hasOwnProperty.call(d,'default'));
+      // Required inputs first, then the rest, each by name.
+      const entries = Object.entries(inputs).sort(([a,da],[b,db]) => (required(db)-required(da)) || (a<b?-1:a>b?1:0));
+      const showErr = (msg, field) => {
+        $('raErr').querySelector('span').textContent=msg; $('raErr').style.display='';
+        $('raErr').scrollIntoView({block:'nearest'});
+        if(field){ field.classList.add('invalid'); field.setAttribute('aria-invalid','true'); field.focus(); }
+        else $('raErr').focus();
+      };
+      $('raErr').style.display='none';
+      $('raFields').innerHTML = entries.map(([name,d],i)=>{
+        d = (d && typeof d==='object') ? d : {};
+        const type = typeof d.type==='string' ? d.type : 'any';
+        const has = Object.prototype.hasOwnProperty.call(d,'default');
+        const def = has ? d.default : undefined;
+        const fid = 'raF'+i;
+        const label = `<label for="${fid}">${esc(name)}${has?'':'<span class="req" aria-hidden="true">*</span>'} <span class="muted mono">${esc(type)}</span></label>`;
+        const hint = `<div class="hint" id="${fid}h">${esc(d.description||'')}${has?'':(d.description?' · ':'')+'Required'}</div>`;
+        const attrs = `id="${fid}" data-name="${esc(name)}" data-type="${esc(type)}" aria-describedby="${fid}h"${has?'':' aria-required="true"'}`;
+        let control;
+        if(type==='boolean'){
+          control = `<select class="input" ${attrs}>${has?'':'<option value="">— choose —</option>'}<option value="true"${def===true?' selected':''}>true</option><option value="false"${def===false?' selected':''}>false</option></select>`;
+        } else if(kinds[type]){
+          const v = def==null ? '' : String(def);
+          control = `<input class="input" type="${kinds[type]}"${type==='integer'?' step="1"':type==='number'?' step="any"':''} ${attrs} value="${esc(v)}" autocomplete="off" />`;
+        } else {
+          const v = has ? JSON.stringify(def,null,2) : '';
+          control = `<textarea class="input" spellcheck="false" ${attrs} placeholder="JSON">${esc(v)}</textarea>`;
+        }
+        return `<div class="field">${label}${control}${hint}</div>`;
+      }).join('');
+      openOverlay($('runArgs'), '#raFields [data-name]');
+      $('raForm').onsubmit = async (e)=>{
+        e.preventDefault();
+        // No prototype: an input may be named "__proto__".
+        const args=Object.create(null); let bad=null;
+        $$('[data-name]', $('raFields')).forEach(f=>{
+          f.classList.remove('invalid'); f.removeAttribute('aria-invalid');
+          const name=f.dataset.name, type=f.dataset.type, raw=f.value;
+          const fail=(msg)=>{ f.classList.add('invalid'); f.setAttribute('aria-invalid','true'); if(!bad) bad={f,msg}; };
+          // Text the browser cannot read as a number arrives as '': not "left empty".
+          if(f.validity && f.validity.badInput){ fail(name+(type==='integer'?' must be a whole number':' must be a number')); return; }
+          if(raw.trim()===''){
+            // Left empty: the server applies the default; a required input needs a value.
+            if(f.getAttribute('aria-required')) fail(name+' is required');
+            return;
+          }
+          if(type==='string') args[name]=raw;
+          else if(type==='boolean') args[name]= raw==='true';
+          else if(type==='integer'){ const n=Number(raw); if(!Number.isInteger(n)) fail(name+' must be a whole number'); else args[name]=n; }
+          else if(type==='number'){ const n=Number(raw); if(!Number.isFinite(n)) fail(name+' must be a number'); else args[name]=n; }
+          else { try{ args[name]=JSON.parse(raw); }catch(err){ fail(name+': not valid JSON ('+err.message+')'); } }
+        });
+        if(bad){ showErr(bad.msg, bad.f); return; }
+        const current = () => token===raToken && $('runArgs').classList.contains('show');
+        busy($('raOk'),true);
+        try { await submit(args); if(current()) closeOverlay($('runArgs')); }
+        catch(err){
+          if(isAuthErr(err)) return;
+          if(!current()){ toast('Could not queue the run: '+err.message,'err'); return; }
+          busy($('raOk'),false);
+          // "Invalid arguments: input 'x' ..." names the field: mark it.
+          const m = /input '([^']+)'/.exec(err.message||'');
+          const fields = Array.from($('raFields').querySelectorAll('[data-name]'));
+          const field = (m && fields.find(f=>f.dataset.name===m[1])) || null;
+          showErr(err.message, field);
+        }
+        finally { busy($('raOk'),false); }
+      };
+    }
+
     // "Run now" queues a run (202); the page then follows it until it finishes.
-    async function runJob(btn, id){
+    // A job that declares inputs asks for its arguments first.
+    async function runJob(btn, id, args){
+      const inputs = args===undefined ? jobInputs(id) : null;
+      if(inputs){
+        $('runArgs')._returnFocus = btn;
+        askArguments(inputs, (a)=>runJob(btn, id, a).then(ok=>{ if(!ok) throw lastRunError; }));
+        return;
+      }
       busy(btn,true);
-      try { const r=await api('/api/jobs/'+encodeURIComponent(id)+'/run',{method:'POST'});
+      try { const r=await api('/api/jobs/'+encodeURIComponent(id)+'/run', args===undefined ? {method:'POST'} : {method:'POST', json:{arguments:args}});
         toast('Run queued','ok');
         state.selectedRunId=r.id; flow.applyRun(r); renderRunOutput(r);
         await loadRuns(id);
         loadRunsData().then(()=>{ renderJobList(); renderOverview(); }).catch(()=>{});
+        return true;
       } catch(e){
-        if(isAuthErr(e)) return;
+        if(isAuthErr(e)) return true;
+        // From the arguments dialog, a 400 is shown there (the dialog stays open).
+        if(args!==undefined && e.status===400){ lastRunError=e; return false; }
         if(e.status===429){
           const secs=e.retryAfter || (e.body && e.body.retry_after_seconds);
-          toast('The run queue is full'+(secs?'; try again in '+secs+' s':'; try again shortly'),'err');
+          const msg='The run queue is full'+(secs?'; try again in '+secs+' s':'; try again shortly');
+          // From the dialog: keep it open (and the arguments typed) to retry.
+          if(args!==undefined){ lastRunError=new Error(msg); return false; }
+          toast(msg,'err');
         } else toast('Could not queue the run: '+e.message,'err');
+        return true;
       }
-      finally { busy(btn,false); }
+      finally {
+        busy(btn,false);
+        // Closed while sending: focus could not return to the disabled button.
+        if(document.activeElement===document.body && !topOverlay() && btn.isConnected) btn.focus();
+      }
     }
+    let lastRunError=null;
 
     // Follow a job's live runs: while its page shows a queued/running run, poll
     // the job's run list every second (one request covers every live run),

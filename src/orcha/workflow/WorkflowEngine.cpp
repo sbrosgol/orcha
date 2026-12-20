@@ -81,20 +81,52 @@ namespace Orcha::Workflow {
     // PlaceholderResolver Implementation
     // ============================================================================
 
+    namespace {
+        const std::regex& placeholder_pattern();
+        std::optional<size_t> parse_position(const std::ssub_match& m);
+    }
+
     Orcha::Json PlaceholderResolver::resolve(
         const Orcha::Json& input,
-        const std::vector<WorkflowStepResult>& previous_results) {
+        const std::vector<WorkflowStepResult>& previous_results,
+        const Orcha::Json& inputs,
+        bool typed_steps) {
 
         if (input.is_string()) {
-            std::string resolved = resolve_string(
-                input.get<std::string>(), previous_results);
-            return resolved;
+            const auto& str = input.get_ref<const std::string&>();
+            // A string that is exactly one placeholder may stand for the
+            // value itself, with its type (an integer input stays an integer).
+            std::smatch whole;
+            if (str.size() > 4 && str.starts_with("{{") &&
+                std::regex_match(str, whole, placeholder_pattern())) {
+                if (whole[4].matched && !inputs.is_null()) {
+                    return navigate_output(inputs, "." + whole[4].str() + whole[5].str());
+                }
+                if (typed_steps && !whole[4].matched) {
+                    const WorkflowStepResult* source = nullptr;
+                    if (whole[1].matched) {
+                        if (auto pos = parse_position(whole[1]); pos && *pos <= previous_results.size()) {
+                            source = &previous_results[*pos - 1];
+                        }
+                    } else {
+                        const std::string step_name = whole[2].str();
+                        for (const auto& prev : std::views::reverse(previous_results)) {
+                            if (!prev.name.empty() && prev.name == step_name) {
+                                source = &prev;
+                                break;
+                            }
+                        }
+                    }
+                    return source ? navigate_output(source->output, whole[3].str()) : Orcha::Json(nullptr);
+                }
+            }
+            return resolve_string(str, previous_results, inputs);
         }
 
         if (input.is_object()) {
             Orcha::Json out = Orcha::Json::object();
             for (const auto& [key, value] : input.items()) {
-                out[key] = resolve(value, previous_results);
+                out[key] = resolve(value, previous_results, inputs, typed_steps);
             }
             return out;
         }
@@ -102,7 +134,7 @@ namespace Orcha::Workflow {
         if (input.is_array()) {
             Orcha::Json out = Orcha::Json::array();
             for (const auto& elem : input) {
-                out.push_back(resolve(elem, previous_results));
+                out.push_back(resolve(elem, previous_results, inputs, typed_steps));
             }
             return out;
         }
@@ -184,9 +216,10 @@ namespace Orcha::Workflow {
         // any clash with the positional "stepN" form). Group 3 = the WHOLE
         // dotted field path (a repeated capturing group would only keep its
         // last iteration).
+        // {{inputs.<name>.a.b}} -> group 4 = name, group 5 = the path after it.
         const std::regex& placeholder_pattern() {
             static const std::regex re(
-                R"(\{\{(?:step(\d+)|steps\.([A-Za-z_]\w*))\.output((?:\.\w+)*)\}\})");
+                R"(\{\{(?:(?:step(\d+)|steps\.([A-Za-z_]\w*))\.output((?:\.\w+)*)|inputs\.([A-Za-z_]\w*)((?:\.\w+)*))\}\})");
             return re;
         }
 
@@ -219,7 +252,8 @@ namespace Orcha::Workflow {
 
     std::string PlaceholderResolver::resolve_string(
         const std::string& input,
-        const std::vector<WorkflowStepResult>& previous_results) {
+        const std::vector<WorkflowStepResult>& previous_results,
+        const Orcha::Json& inputs) {
 
         // Single left-to-right pass over the ORIGINAL input. Substituted text
         // is never re-scanned, so a step output that itself contains
@@ -235,6 +269,17 @@ namespace Orcha::Workflow {
                           static_cast<size_t>(match.position(0)) - copied_up_to);
             copied_up_to = static_cast<size_t>(match.position(0) + match.length(0));
 
+            if (match[4].matched) {
+                if (inputs.is_null()) {
+                    // No inputs declared: plain text, as before inputs existed.
+                    result += match.str(0);
+                } else {
+                    const auto value = navigate_output(inputs, "." + match[4].str() + match[5].str());
+                    // Exact numbers (0.1, not 0.100000); no overflow for large ones.
+                    result += value.is_number() ? value.dump() : json_value_to_string(value);
+                }
+                continue;
+            }
             const std::string field_path = match[3].str();
             const WorkflowStepResult* source = nullptr;
 
@@ -275,7 +320,9 @@ namespace Orcha::Workflow {
             const auto& str = input.get_ref<const std::string&>();
             const auto& re = placeholder_pattern();
             for (std::sregex_iterator it(str.begin(), str.end(), re), end; it != end; ++it) {
-                if ((*it)[1].matched) {
+                if ((*it)[4].matched) {
+                    out.inputs.push_back((*it)[4].str());
+                } else if ((*it)[1].matched) {
                     out.positions.push_back(position_or_sentinel((*it)[1]));
                 } else {
                     out.names.push_back((*it)[2].str());
@@ -324,6 +371,9 @@ namespace Orcha::Workflow {
         }
         if (value.is_string()) {
             return value.get<std::string>();
+        }
+        if (value.is_number_unsigned()) {
+            return std::to_string(value.get<unsigned long long>());
         }
         if (value.is_number_integer()) {
             return std::to_string(value.get<long long>());
@@ -462,6 +512,168 @@ namespace Orcha::Workflow {
         return p;
     }
 
+    namespace {
+        const std::vector<std::string>& input_types() {
+            static const std::vector<std::string> types{"string", "integer", "number", "boolean",
+                                                        "object", "array", "any"};
+            return types;
+        }
+
+        /// "an integer", "a string", ... for messages.
+        std::string with_article(const std::string& type) {
+            if (type == "any") return "any value";
+            if (type == "integer" || type == "object" || type == "array") return "an " + type;
+            return "a " + type;
+        }
+
+        /// "a string", "an integer", ... : what @p value is, never what it says.
+        std::string json_kind(const Json& value) {
+            if (value.is_string()) return "a string";
+            if (value.is_number_integer()) return "an integer";
+            if (value.is_number()) return "a number";
+            if (value.is_boolean()) return "a boolean";
+            if (value.is_object()) return "an object";
+            if (value.is_array()) return "an array";
+            return "null";
+        }
+
+        bool valid_io_name(const std::string& name) {
+            static const std::regex re(R"([A-Za-z_][A-Za-z0-9_]*)");
+            return !name.empty() && name.size() <= kMaxInputNameLength && std::regex_match(name, re);
+        }
+
+        std::map<std::string, WorkflowInput> parse_inputs(const Json& json) {
+            if (!json.is_object()) {
+                throw std::invalid_argument("'inputs' must be an object mapping input names to declarations");
+            }
+            if (json.size() > kMaxWorkflowInputs) {
+                throw std::invalid_argument("'inputs' declares " + std::to_string(json.size()) +
+                                            " inputs; at most " + std::to_string(kMaxWorkflowInputs) + " are allowed");
+            }
+            std::map<std::string, WorkflowInput> out;
+            for (const auto& [name, decl] : json.items()) {
+                const std::string where = "'inputs." + name + "'";
+                if (!valid_io_name(name)) {
+                    throw std::invalid_argument(where + ": input names must match [A-Za-z_][A-Za-z0-9_]* (at most " +
+                                                std::to_string(kMaxInputNameLength) + " characters)");
+                }
+                if (!decl.is_object()) {
+                    throw std::invalid_argument(where + " must be an object with optional type, default, description");
+                }
+                WorkflowInput input;
+                for (const auto& [key, value] : decl.items()) {
+                    if (key == "type") {
+                        const auto& types = input_types();
+                        if (!value.is_string() ||
+                            std::find(types.begin(), types.end(), value.get<std::string>()) == types.end()) {
+                            throw std::invalid_argument("'inputs." + name +
+                                ".type' must be one of string, integer, number, boolean, object, array, any");
+                        }
+                        input.type = value.get<std::string>();
+                    } else if (key == "description") {
+                        if (!value.is_string()) {
+                            throw std::invalid_argument("'inputs." + name + ".description' must be a string");
+                        }
+                        input.description = value.get<std::string>();
+                    } else if (key == "default") {
+                        input.default_value = value;
+                    } else {
+                        throw std::invalid_argument(where + " has unknown key '" + key +
+                                                    "'; expected type, default, description");
+                    }
+                }
+                // null is a valid default of any type: the input is optional.
+                if (input.default_value && !input.accepts(*input.default_value)) {
+                    throw std::invalid_argument("'inputs." + name + ".default' must be " + with_article(input.type));
+                }
+                out.emplace(name, std::move(input));
+            }
+            return out;
+        }
+
+        Json parse_outputs(const Json& json) {
+            if (!json.is_object()) {
+                throw std::invalid_argument("'outputs' must be an object mapping output names to values");
+            }
+            if (json.size() > kMaxWorkflowInputs) {
+                throw std::invalid_argument("'outputs' declares " + std::to_string(json.size()) +
+                                            " outputs; at most " + std::to_string(kMaxWorkflowInputs) + " are allowed");
+            }
+            for (const auto& [name, _] : json.items()) {
+                if (!valid_io_name(name)) {
+                    throw std::invalid_argument("'outputs." + name + "': output names must match "
+                                                "[A-Za-z_][A-Za-z0-9_]* (at most " +
+                                                std::to_string(kMaxInputNameLength) + " characters)");
+                }
+            }
+            return json;
+        }
+    } // namespace
+
+    bool WorkflowInput::accepts(const Json& value) const {
+        if (value.is_null() && default_value && default_value->is_null()) return true;
+        if (type == "string") return value.is_string();
+        if (type == "integer") return value.is_number_integer();
+        if (type == "number") return value.is_number();
+        if (type == "boolean") return value.is_boolean();
+        if (type == "object") return value.is_object();
+        if (type == "array") return value.is_array();
+        return true;   // any
+    }
+
+    Json bind_inputs(const WorkflowDefinition& definition, const Json& arguments, std::size_t max_bytes) {
+        if (!arguments.is_null() && !arguments.is_object()) {
+            throw std::invalid_argument("'arguments' must be an object");
+        }
+        if (definition.inputs.empty()) {
+            if (arguments.is_object() && !arguments.empty()) {
+                throw std::invalid_argument("the workflow declares no inputs");
+            }
+            return Json(nullptr);
+        }
+        if (arguments.is_object()) {
+            for (const auto& [name, _] : arguments.items()) {
+                if (!definition.inputs.contains(name)) {
+                    std::string declared;
+                    for (const auto& [known, __] : definition.inputs) {
+                        declared += (declared.empty() ? "" : ", ") + known;
+                    }
+                    throw std::invalid_argument("unknown input '" + utf8_prefix(name, 64) +
+                                                "'; the workflow declares: " + declared);
+                }
+            }
+        }
+        Json bound = Json::object();
+        for (const auto& [name, input] : definition.inputs) {
+            if (arguments.is_object() && arguments.contains(name)) {
+                const auto& value = arguments.at(name);
+                if (!input.accepts(value)) {
+                    // The value itself may be a secret: name its type only.
+                    throw std::invalid_argument("input '" + name + "' must be " + with_article(input.type) +
+                                                " (got " + json_kind(value) + ")");
+                }
+                bound[name] = value;
+            } else if (input.default_value) {
+                bound[name] = *input.default_value;
+            } else {
+                throw std::invalid_argument("input '" + name + "' is required");
+            }
+        }
+        const auto bytes = bound.dump(-1, ' ', false, Json::error_handler_t::replace).size();
+        if (bytes > max_bytes) {
+            throw std::invalid_argument("arguments are " + std::to_string(bytes) + " bytes; the limit is " +
+                                        std::to_string(max_bytes) + " (workflow.max_step_output_bytes)");
+        }
+        return bound;
+    }
+
+    std::optional<std::string> first_required_input(const WorkflowDefinition& definition) {
+        for (const auto& [name, input] : definition.inputs) {
+            if (input.required()) return name;
+        }
+        return std::nullopt;
+    }
+
     WorkflowDefinition WorkflowDefinition::from_json(const Json& json) {
         WorkflowDefinition def;
 
@@ -488,6 +700,20 @@ namespace Orcha::Workflow {
                 throw std::invalid_argument("'circuit_breaker' must be true or false");
             }
             def.circuit_breaker = cb.get<bool>();
+        }
+        if (json.contains("inputs")) {
+            def.inputs = parse_inputs(json.at("inputs"));
+            def.declares_inputs = true;
+        }
+        if (json.contains("arguments")) {
+            // Values belong to a run (POST /workflow's "arguments", a job's
+            // run request), never to the stored definition.
+            throw std::invalid_argument("'arguments' is not part of a workflow definition: pass the values "
+                                        "when starting a run (POST /workflow \"arguments\" beside the "
+                                        "definition, or {\"arguments\": ...} on POST /api/jobs/{id}/run)");
+        }
+        if (json.contains("outputs")) {
+            def.outputs = parse_outputs(json.at("outputs"));
         }
 
         if (json.contains("steps") && json.at("steps").is_array()) {
@@ -529,10 +755,21 @@ namespace Orcha::Workflow {
 
     std::optional<std::string> reference_error(const WorkflowDefinition& definition) {
         constexpr const char* rule = "; a placeholder can only use the output of an earlier step";
+        const auto undeclared_input = [&](const std::vector<std::string>& names) -> std::optional<std::string> {
+            if (!definition.declares_inputs) return std::nullopt;   // plain text there
+            for (const auto& name : names) {
+                if (!definition.inputs.contains(name)) return name;
+            }
+            return std::nullopt;
+        };
         for (size_t i = 0; i < definition.steps.size(); ++i) {
             const auto& step = definition.steps[i];
             const auto refs = PlaceholderResolver::references(step.params);
             const std::string who = "Step " + std::to_string(i + 1) + " (steps[" + std::to_string(i) + "])";
+            if (const auto name = undeclared_input(refs.inputs)) {
+                return who + " refers to input '" + *name + "' ({{inputs." + *name +
+                       "}}), but the workflow declares no such input";
+            }
             for (size_t pos : refs.positions) {
                 const std::string text = "{{step" + std::to_string(pos) + ".output...}}";
                 if (pos == PlaceholderResolver::kPositionOutOfRange) {
@@ -561,10 +798,41 @@ namespace Orcha::Workflow {
                 }
             }
         }
+        // Outputs are evaluated after every step: any step will do.
+        if (definition.outputs) {
+            const size_t count = definition.steps.size();
+            for (const auto& [output, value] : definition.outputs->items()) {
+                const auto refs = PlaceholderResolver::references(value);
+                const std::string who = "Output '" + output + "'";
+                if (const auto name = undeclared_input(refs.inputs)) {
+                    return who + " refers to input '" + *name + "' ({{inputs." + *name +
+                           "}}), but the workflow declares no such input";
+                }
+                for (size_t pos : refs.positions) {
+                    if (pos == PlaceholderResolver::kPositionOutOfRange || pos == 0 || pos > count) {
+                        const std::string text = pos == PlaceholderResolver::kPositionOutOfRange
+                            ? std::string("{{stepN.output...}}") : "{{step" + std::to_string(pos) + ".output...}}";
+                        return who + " refers to step " +
+                               (pos == PlaceholderResolver::kPositionOutOfRange ? std::string("N")
+                                                                                : std::to_string(pos)) +
+                               " (" + text + "), but the workflow has " + std::to_string(count) +
+                               (count == 1 ? " step" : " steps") + " (counted from 1)";
+                    }
+                }
+                for (const auto& name : refs.names) {
+                    if (std::none_of(definition.steps.begin(), definition.steps.end(),
+                                     [&](const WorkflowStep& s) { return s.name == name; })) {
+                        return who + " refers to step '" + name + "' ({{steps." + name +
+                               ".output...}}), but no step has that name";
+                    }
+                }
+            }
+        }
         return std::nullopt;
     }
 
-    WorkflowResult WorkflowEngine::execute(const WorkflowDefinition& definition) {
+    WorkflowResult WorkflowEngine::execute(const WorkflowDefinition& definition,
+                                           const Orcha::Json& arguments) {
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
 
@@ -621,6 +889,17 @@ namespace Orcha::Workflow {
             if (logger_) logger_->warn(result.error_message);
             return result;
         }
+        // The run's inputs: bound (and checked) again here, since not every
+        // caller binds first (the CLI, the scheduler, stored runs).
+        try {
+            result.inputs = bind_inputs(definition, arguments, options_.max_step_output_bytes);
+        } catch (const std::invalid_argument& ex) {
+            result.success = false;
+            result.error_message = std::string("Invalid arguments: ") + ex.what();
+            if (logger_) logger_->warn(result.error_message);
+            return result;
+        }
+        const Orcha::Json& inputs = result.inputs;   // read-only from here: shared by step threads
         result.step_results.resize(step_count);
         // Guards result.step_results: `parallel: true` steps run concurrently
         // with the steps that follow them.
@@ -748,7 +1027,15 @@ namespace Orcha::Workflow {
                 try {
                     if (!resolved_params) {
                         std::lock_guard lock(results_mutex);
-                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results);
+                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results, inputs);
+                        // run_job "arguments" feed typed inputs: there a
+                        // whole-value step placeholder keeps its type (a new
+                        // param, so no existing definition changes; user decision).
+                        if (step.command_name == "run_job" && step.params.is_object() &&
+                            step.params.contains("arguments") && resolved_params->is_object()) {
+                            (*resolved_params)["arguments"] = PlaceholderResolver::resolve(
+                                step.params.at("arguments"), result.step_results, inputs, /*typed_steps=*/true);
+                        }
                         executed_params[i] = *resolved_params;
                     }
                     a.invoked = true;
@@ -1085,18 +1372,41 @@ namespace Orcha::Workflow {
         }
         result.success = std::ranges::all_of(result.step_results,
             [](const auto& r) { return r.success; });
+        // Outputs: evaluated once, only when every step succeeded, and held
+        // to the same limits as one more step output.
+        std::optional<std::string> outputs_error;
+        if (result.success && definition.outputs) {
+            Orcha::Json outputs = PlaceholderResolver::resolve(*definition.outputs, result.step_results,
+                                                               inputs, /*typed_steps=*/true);
+            const auto bytes = outputs.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace).size();
+            if (bytes > options_.max_step_output_bytes) {
+                outputs_error = "Run outputs are " + std::to_string(bytes) + " bytes; the limit is " +
+                                std::to_string(options_.max_step_output_bytes) + " (workflow.max_step_output_bytes)";
+            } else if (run_output_bytes + bytes > options_.max_run_output_bytes) {
+                outputs_error = "Run outputs are " + std::to_string(bytes) + " bytes; with them the run's outputs "
+                                "would total " + std::to_string(run_output_bytes + bytes) + " bytes; the limit is " +
+                                std::to_string(options_.max_run_output_bytes) + " (workflow.max_run_output_bytes)";
+            } else {
+                result.outputs = std::move(outputs);
+            }
+            if (outputs_error) {
+                result.success = false;
+                if (logger_) logger_->warn(*outputs_error);
+            }
+        }
         if (!result.success) {
             // The run failed because of the first step to fail, not because
             // of the steps that were cancelled or skipped after it.
-            result.error_message = first_failure
-                ? result.step_results[*first_failure].error_message
+            result.error_message = outputs_error ? *outputs_error
+                : first_failure ? result.step_results[*first_failure].error_message
                 : std::string("Cancelled");
             // Cancelled only if the cancel came first: a run that failed and
             // was cancelled afterwards (say, while siblings stopped) failed.
             // A step's own failure after a user cancel keeps its error (and
             // breaker effect), but the run was cancelled.
-            result.cancelled = !first_failure || cancel_came_first ||
-                               result.step_results[*first_failure].failure == StepFailure::Cancelled;
+            result.cancelled = !outputs_error &&
+                               (!first_failure || cancel_came_first ||
+                                result.step_results[*first_failure].failure == StepFailure::Cancelled);
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.

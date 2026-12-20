@@ -506,7 +506,7 @@ namespace Orcha::Tests {
                 sqlite3_finalize(st);
                 return v;
             };
-            ORCHA_ASSERT_EQ(scalar("PRAGMA user_version"), 1);
+            ORCHA_ASSERT_EQ(scalar("PRAGMA user_version"), 2);
             ORCHA_ASSERT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_runs_started'"), 0);
             sqlite3_close(db);
             Jobs::SqliteJobStore reopened(path);
