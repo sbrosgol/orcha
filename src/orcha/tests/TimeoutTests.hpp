@@ -356,6 +356,14 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(registry.unregister_command("orcha_test_slow_plugin"));
         ORCHA_ASSERT_FALSE(registry.load_command_library(ORCHA_TEST_LEGACY_PLUGIN_PATH, std::nullopt));   // refused by ABI
         ORCHA_ASSERT_FALSE(registry.has_command("orcha_test_slow_plugin"));
+#if defined(ORCHA_TEST_FOREIGN_PLUGIN_PATH)
+        // ABI 3 also checks the build fingerprint.
+        const auto foreign = registry.try_load_command_library(ORCHA_TEST_FOREIGN_PLUGIN_PATH, std::nullopt);
+        ORCHA_ASSERT(foreign.is_err());
+        ORCHA_ASSERT(foreign.error().find("was built with libstdc++-9-cxx11abi0;cxx20+;nlohmann-json-2-json_abi, host has ") !=
+                     std::string::npos);
+        ORCHA_ASSERT(std::string(Core::kPluginAbiFingerprint).find(";cxx20+;nlohmann-json-3-json_abi") != std::string::npos);
+#endif
         std::cout << "[PASS] test_plugin_abi_version_checked\n";
 #else
         std::cout << "[SKIP] test_plugin_abi_version_checked (no test plugins)\n";

@@ -14,6 +14,8 @@
 #include <mutex>
 #include <future>
 #include <stop_token>
+#include <string>
+#include <string_view>
 
 namespace Orcha::Workflow {
 
@@ -111,6 +113,9 @@ namespace Orcha::Workflow {
         /// All step outputs of a run together (what run history stores); the
         /// step that would exceed it fails (output dropped).
         std::size_t max_run_output_bytes = 16 * 1024 * 1024;
+        /// Secret behind step idempotency keys (load_or_create_idempotency_secret);
+        /// empty: a random one for this process.
+        std::string idempotency_secret;
     };
 
     /**
@@ -177,7 +182,11 @@ namespace Orcha::Workflow {
                        WorkflowResult& result,
                        const std::vector<size_t>& completion_order,
                        const std::vector<Orcha::Json>& executed_params,
-                       bool shutting_down);
+                       bool shutting_down,
+                       const std::string& key_run_id);
+        /// ExecutionControl::idempotency_key() of step @p index (0-based).
+        [[nodiscard]] std::string step_key(const std::string& key_run_id, size_t index,
+                                           const std::string& command, std::string_view purpose) const;
 
         void log_step_start(const WorkflowStep& step, int index);
         void log_step_complete(const WorkflowStepResult& result, int index);

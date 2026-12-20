@@ -37,10 +37,41 @@ than `EchoCommand` (too simple to show the contracts).
   say so), and don't echo secrets (tokens, passwords, connection strings) into
   output or logs.
 - **Rollback**: set `metadata().supports_rollback = true` only if
-  `rollback(params)` really undoes the step; it must be idempotent and safe to
-  call after a partial `execute`. It currently receives the step's params, not
-  its output.
-- **ABI**: expand `ORCHA_PLUGIN_ABI_EXPORT()` exactly once; `extern "C"
+  rollback really undoes the step; it must be idempotent and safe to call
+  after a partial `execute`. Override
+  `rollback_with_control(params, output, control)` to get what the step
+  returned (e.g. the id of what it created; null if the output was dropped)
+  and the rollback's own `idempotency_key()` (different from the step's, so
+  a provider does not replay the forward call), plus `control.host()` as in
+  `execute`; the default calls
+  `rollback(params)`.
+- **Retries and idempotency**: `control.attempt()` is 1, then 2.. when a step
+  with `retry` runs again; `control.idempotency_key()` is the same for every
+  attempt of that step of that run (opaque, at most 64 chars: never parse
+  it). A command with side effects elsewhere should pass it on (e.g. an
+  `Idempotency-Key` header) so a retried call takes effect once, and declare
+  `metadata().idempotency` (`Idempotent`, or `Keyed` if it passes the key
+  on; default `Unknown`).
+- **Host services**: `control.host()` (may be null) offers
+  `report_progress`, `heartbeat`, and per-plugin `config`/`secret` (check
+  `host()->version()` before newer methods). Use secrets from there, never
+  from params (params land in run history). New optional interfaces go
+  through `query_extension`, new metadata through `metadata().extensions`:
+  no ABI bump.
+- **Stopping**: the engine reports a failure as a cancel only if the command
+  saw the stop (`stop_requested()`/`should_stop()` returned true on it or a
+  copy, it took `stop_token()`, or called `note_stop_observed()`). A helper
+  given `unobserved_stop_token()` leaves that to you: call
+  `stop_requested()` when deciding why it failed. Return your real error when
+  the failure was your own. Helpers must finish before you return.
+  `control.max_output_bytes()` is the step's output limit: more fails the
+  step, so don't buffer beyond it (`Process`/`HttpClient` apply it); if you
+  stop because of it, return `{"success": false, "error": …,
+  "output_limit_exceeded": true}` (a `Limit` failure: not retried, not a
+  breaker failure).
+- **ABI** (3): expand `ORCHA_PLUGIN_ABI_EXPORT()` exactly once (it also exports
+  the build fingerprint: build with the server's compiler, standard library
+  and nlohmann/json, or the registry refuses the plugin); `extern "C"
   create_command()` returns `new` of a `final` class. No globals with
   non-trivial destructors that outlive a call, no background threads that
   outlive `execute` (the library is unloaded when the last command reference

@@ -596,6 +596,72 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_plugin_sources\n";
     }
 
+#if defined(ORCHA_TEST_FOREIGN_PLUGIN_PATH)
+    // After a server upgrade, an upload built for the old ABI/toolchain gives
+    // way to the bundled plugin it overrides (logged), instead of leaving the
+    // command missing. An upload without a bundled counterpart just fails.
+    inline void test_incompatible_upload_falls_back_to_bundled() {
+        using namespace upload_tests;
+        Env env;
+        const auto bundled_dir = env.bundled / "SlowTest";
+        fs::create_directories(bundled_dir);
+        fs::copy_file(ORCHA_TEST_SLOW_PLUGIN_PATH, bundled_dir / lib_name("slowtest"));
+        write_file(bundled_dir / "manifest.json", manifest("slowtest", "1.0.0"));
+        const auto upload_dir = env.plugins / "slowtest-old";
+        fs::create_directories(upload_dir);
+        fs::copy_file(ORCHA_TEST_FOREIGN_PLUGIN_PATH, upload_dir / lib_name("slowtest"));
+        write_file(upload_dir / "manifest.json", manifest("slowtest", "2.0.0"));
+        const auto lonely_dir = env.plugins / "lonely-old";
+        fs::create_directories(lonely_dir);
+        fs::copy_file(ORCHA_TEST_FOREIGN_PLUGIN_PATH, lonely_dir / lib_name("lonely"));
+        write_file(lonely_dir / "manifest.json", manifest("lonely", "1.0.0"));
+
+        const auto result = env.manager->load_plugins(Core::PluginSources{env.bundled, env.plugins});
+        ORCHA_ASSERT_EQ(result.loaded_count, static_cast<size_t>(1));
+        ORCHA_ASSERT_EQ(result.failed_count, static_cast<size_t>(1));   // lonely
+        ORCHA_ASSERT(result.fell_back_to_bundled == std::vector<std::string>{"slowtest"});
+        ORCHA_ASSERT_EQ(env.manager->get_plugin_metadata("slowtest")->version, std::string("1.0.0"));
+        ORCHA_ASSERT(!env.manager->get_plugin_metadata("lonely"));
+        ORCHA_ASSERT(env.manager->incompatible_upload("slowtest")->version == "2.0.0");
+        ORCHA_ASSERT(logged(*env.logger, "does not fit this server") >= 1);
+
+        // The admin API shows it, and disable + enable keeps the fallback.
+        Agent::Routes::PluginAdminRoute admin(env.manager, env.discovery, env.registry, env.bundled.string(),
+                                              std::chrono::milliseconds(5000), env.logger, env.denylist,
+                                              nullptr, env.plugins);
+        const auto call = [&](const std::string& method, const std::string& path) {
+            Agent::HttpRequest req;
+            req.method = method;
+            req.path = path;
+            return admin.handle(req);
+        };
+        const auto listed = Json::parse(call("GET", "/api/plugins").body);
+        const auto it = std::ranges::find_if(listed["plugins"], [](const Json& p) { return p["name"] == "slowtest"; });
+        ORCHA_ASSERT(it != listed["plugins"].end() && (*it)["incompatible_upload"]["version"] == "2.0.0");
+        ORCHA_ASSERT(call("POST", "/api/plugins/slowtest/disable").status == 200);
+        ORCHA_ASSERT(call("POST", "/api/plugins/slowtest/enable").status == 200);
+        ORCHA_ASSERT_EQ(env.manager->get_plugin_metadata("slowtest")->version, std::string("1.0.0"));
+
+        // Installing a rebuilt upload replaces the incompatible one (removed,
+        // not left to win a later scan), and survives a restart.
+        env.installer = env.make([&] { auto o = env.options(); o.public_keys[0].override_bundled = true; return o; }());
+        (void)env.install(env.upload(ORCHA_TEST_SLOW_PLUGIN_PATH, lib_name("slowtest"), manifest("slowtest", "3.0.0")));
+        ORCHA_ASSERT_EQ(env.manager->get_plugin_metadata("slowtest")->version, std::string("3.0.0"));
+        ORCHA_ASSERT(!env.manager->incompatible_upload("slowtest"));
+        ORCHA_ASSERT(!fs::exists(upload_dir));
+        for (const auto& p : env.manager->get_all_plugins()) (void)env.manager->unload_plugin(p.name);
+        auto registry = std::make_shared<Core::CommandRegistry>(env.logger);
+        Core::PluginManager restarted(registry, env.discovery, env.logger);
+        (void)restarted.load_plugins(Core::PluginSources{env.bundled, env.plugins});
+        ORCHA_ASSERT_EQ(restarted.get_plugin_metadata("slowtest")->version, std::string("3.0.0"));
+        for (const auto& p : restarted.get_all_plugins()) (void)restarted.unload_plugin(p.name);
+
+        ORCHA_ASSERT(Core::is_plugin_abi_mismatch("Plugin x was built with y, host has z"));
+        ORCHA_ASSERT(!Core::is_plugin_abi_mismatch("Failed to load plugin: x (no such file)"));
+        std::cout << "[PASS] test_incompatible_upload_falls_back_to_bundled\n";
+    }
+#endif
+
     inline void test_plugin_upload_overrides_bundled() {
         using namespace upload_tests;
         Env env;
@@ -988,6 +1054,9 @@ namespace Orcha::Tests {
         test_plugin_install_recovers_after_crash();
         test_plugin_sources();
         test_plugin_upload_overrides_bundled();
+#if defined(ORCHA_TEST_FOREIGN_PLUGIN_PATH)
+        test_incompatible_upload_falls_back_to_bundled();
+#endif
         test_plugin_upload_key_scopes();
         test_plugin_downgrade_needs_confirmation();
         test_plugin_command_is_its_signed_name();

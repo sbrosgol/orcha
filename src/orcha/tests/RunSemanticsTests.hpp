@@ -247,7 +247,7 @@ namespace Orcha::Tests {
         const Json skipped = result.to_json()[2];
         ORCHA_ASSERT(skipped["skipped"] == true && skipped["success"] == false);
         ORCHA_ASSERT(skipped["command"] == "plain" && skipped["name"] == "after" && skipped["step"] == 2);
-        ORCHA_ASSERT(!result.to_json()[0].contains("skipped"));
+        ORCHA_ASSERT(result.to_json()[0].contains("skipped") == sib.skipped);
         std::cout << "[PASS] test_failure_cancels_parallel_siblings\n";
     }
 

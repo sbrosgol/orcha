@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <stop_token>
+#include <map>
 #include <unordered_map>
 
 namespace Orcha::Core {
@@ -75,6 +76,9 @@ namespace Orcha::Core {
             size_t failed_count = 0;
             std::vector<std::string> load_order;
             std::optional<DependencyError> dependency_error;
+            /// Uploaded plugins built for another plugin ABI or toolchain whose
+            /// bundled version was loaded instead (rebuild the upload).
+            std::vector<std::string> fell_back_to_bundled;
 
             [[nodiscard]] bool has_dependency_error() const {
                 return dependency_error.has_value();
@@ -119,6 +123,27 @@ namespace Orcha::Core {
          *        mismatch, ...).
          */
         [[nodiscard]] Result<void, std::string> try_load_plugin(const std::filesystem::path& library_path);
+
+        /// An upload that did not fit this server (plugin ABI / build
+        /// fingerprint), whose bundled plugin was loaded instead.
+        struct IncompatibleUpload {
+            std::string version;   ///< the upload's
+            std::string reason;    ///< the registry's refusal
+        };
+
+        /**
+         * @brief Load the plugin named @p name as @p sources resolve it: the
+         *        upload if there is one, else the bundled plugin; an upload
+         *        refused for its ABI gives way to the bundled plugin it
+         *        overrides (recorded, see incompatible_upload()). Used at
+         *        startup, by admin "enable" and by install rollback, so they
+         *        all agree. Does not consult the denylist.
+         */
+        [[nodiscard]] Result<void, std::string> load_effective(const std::string& name,
+                                                               const PluginSources& sources);
+
+        /// Set while @p name runs its bundled build because its upload did not fit.
+        [[nodiscard]] std::optional<IncompatibleUpload> incompatible_upload(const std::string& name) const;
 
         /**
          * @brief Unload a plugin by name.
@@ -178,8 +203,14 @@ namespace Orcha::Core {
         void on_plugin_error(std::function<void(const std::string&, const std::string&)> callback);
 
     private:
+        /// @p bundled_fallbacks: by name, the bundled plugin an upload in
+        /// @p plugins overrides, loaded instead if the upload's ABI does not fit.
+        /// Loads @p upload, or @p fallback if the upload's ABI does not fit.
+        Result<void, std::string> load_with_fallback(const PluginMetadata& upload,
+                                                     const PluginMetadata* fallback);
         LoadResult load_plugin_list(std::vector<PluginMetadata> plugins, const std::string& where,
-                                    bool strict_dependencies);
+                                    bool strict_dependencies,
+                                    const std::map<std::string, PluginMetadata>& bundled_fallbacks = {});
         void watch_thread_func(std::stop_token stop);
         void notify_loaded(const std::string& name);
         void notify_unloaded(const std::string& name);
@@ -192,6 +223,7 @@ namespace Orcha::Core {
 
         mutable std::mutex mutex_;
         std::unordered_map<std::string, PluginMetadata> loaded_plugins_;
+        std::map<std::string, IncompatibleUpload> incompatible_uploads_;   ///< guarded by mutex_
         std::unordered_map<std::string, std::filesystem::file_time_type> plugin_timestamps_;
         // Command names each plugin registered (a plugin's command name often
         // differs from its library/plugin name), used to unregister on unload.

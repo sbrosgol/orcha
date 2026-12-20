@@ -67,7 +67,12 @@ private:
 
 // The legacy variant (built with ORCHA_TEST_LEGACY_ABI) omits the ABI export,
 // like a plugin compiled before versioning; the registry must refuse it.
-#ifndef ORCHA_TEST_LEGACY_ABI
+// The foreign variant (ORCHA_TEST_FOREIGN_FINGERPRINT) has the current ABI
+// version but claims another standard library build.
+#if defined(ORCHA_TEST_FOREIGN_FINGERPRINT)
+extern "C" int orcha_plugin_abi_version() { return ::Orcha::Core::kPluginAbiVersion; }
+extern "C" const char* orcha_plugin_abi_fingerprint() { return "libstdc++-9-cxx11abi0;cxx20+;nlohmann-json-2-json_abi"; }
+#elif !defined(ORCHA_TEST_LEGACY_ABI)
 ORCHA_PLUGIN_ABI_EXPORT()
 #endif
 

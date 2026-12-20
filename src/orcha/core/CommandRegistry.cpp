@@ -5,6 +5,7 @@
 
 #include "CommandRegistry.hpp"
 #include <dlfcn.h>
+#include <string_view>
 
 namespace Orcha::Core {
 
@@ -45,11 +46,23 @@ namespace Orcha::Core {
         dlerror();
         const auto abi_func = reinterpret_cast<PluginAbiVersionFunc>(
             dlsym(handle, "orcha_plugin_abi_version"));
-        if (!abi_func || abi_func() != kPluginAbiVersion) {
-            return fail("Plugin " + path + " was built for plugin ABI " +
-                        (abi_func ? std::to_string(abi_func()) : std::string("1 (unversioned)")) +
+        const int plugin_abi = abi_func ? abi_func() : 1;
+        if (plugin_abi != kPluginAbiVersion) {
+            return fail("Plugin " + path + " " + std::string(kAbiVersionRefusal) +
+                        (abi_func ? std::to_string(plugin_abi) : std::string("1 (unversioned)")) +
                         ", host requires " + std::to_string(kPluginAbiVersion) +
                         "; rebuild it against the current core/ICommand.hpp");
+        }
+        const auto fingerprint_func = reinterpret_cast<PluginAbiFingerprintFunc>(
+            dlsym(handle, "orcha_plugin_abi_fingerprint"));
+        const char* fingerprint = fingerprint_func ? fingerprint_func() : nullptr;
+        if (!fingerprint || std::string_view(fingerprint) != kPluginAbiFingerprint) {
+            // Bounded: the string comes from the plugin.
+            return fail("Plugin " + path + " " + std::string(kAbiFingerprintRefusal) +
+                        (fingerprint ? std::string(std::string_view(fingerprint).substr(0, 200))
+                                     : std::string("no build fingerprint")) +
+                        ", host has " + kPluginAbiFingerprint +
+                        "; rebuild it with the same compiler, standard library and nlohmann/json");
         }
 
         dlerror(); // Clear any existing error

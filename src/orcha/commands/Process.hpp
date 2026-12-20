@@ -164,6 +164,7 @@ namespace Orcha::Process {
                             std::chrono::milliseconds grace = std::chrono::seconds(2),
                             std::size_t max_output = kMaxCapturedOutput) {
         using namespace std::chrono_literals;
+        max_output = control.output_cap(max_output);   // never keep more than the step may return
 
         detail::Pipe pipe_fds;
         detail::SpawnSetup setup;

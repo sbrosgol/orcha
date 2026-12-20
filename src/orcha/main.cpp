@@ -40,6 +40,7 @@
 
 // Workflow
 #include "workflow/WorkflowEngine.hpp"
+#include "workflow/IdempotencyKey.hpp"
 
 // Jobs
 #include "jobs/SqliteJobStore.hpp"
@@ -62,7 +63,8 @@ namespace fs = std::filesystem;
  */
 void bootstrap_services(Orcha::Core::ServiceLocator& services,
                        const Orcha::Config::IConfiguration& config,
-                       std::stop_token run_cancel) {
+                       std::stop_token run_cancel,
+                       bool server_mode) {
     using namespace Orcha;
 
     // Logger (singleton)
@@ -130,6 +132,14 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     engine_options.max_steps = limit("workflow.max_steps", 500);
     engine_options.max_step_output_bytes = limit("workflow.max_step_output_bytes", 1024 * 1024);
     engine_options.max_run_output_bytes = limit("workflow.max_run_output_bytes", 16 * 1024 * 1024);
+    // Step idempotency keys stay the same across restarts for a stored run:
+    // their secret lives beside the job database (unless that is in memory).
+    // CLI runs are never resumed (random run ids), so they create no file.
+    if (const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db");
+        server_mode && db != ":memory:" && !db.empty()) {
+        engine_options.idempotency_secret =
+            Workflow::load_or_create_idempotency_secret(db + ".key", logger_ptr);
+    }
 
     // Circuit breakers are per command and shared by every engine, so their
     // state persists across runs; workflows opt in with "circuit_breaker": true.
@@ -467,7 +477,7 @@ auto main(int argc, char* argv[]) -> int {
     // Create service locator and bootstrap services
     Core::ServiceLocator services;
     std::stop_source run_cancel;
-    bootstrap_services(services, *config, run_cancel.get_token());
+    bootstrap_services(services, *config, run_cancel.get_token(), /*server_mode=*/argc <= 1);
 
     auto logger = services.get<Utils::ILogger>();
     logger->info("Starting Orcha v" + std::string(Orcha::kVersion) + "...");
