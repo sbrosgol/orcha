@@ -105,6 +105,9 @@ namespace Orcha::Workflow {
         int step_index = -1;
         StepFailure failure = StepFailure::None;   // Not serialized
         std::optional<StepRollback> rollback;      // Set when the run was rolled back
+        /// Never started: an earlier failure or a cancel ended the run first
+        /// (error_message says which). success is false.
+        bool skipped = false;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
@@ -122,6 +125,9 @@ namespace Orcha::Workflow {
             }
             if (rollback) {
                 obj["rollback"] = rollback->to_json();
+            }
+            if (skipped) {
+                obj["skipped"] = true;
             }
             return obj;
         }

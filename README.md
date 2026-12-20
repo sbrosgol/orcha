@@ -163,6 +163,13 @@ definition invalid (`400`, and a saved job is refused). A missing field of an
 existing output resolves to an empty string. A step whose referenced step
 failed is not run.
 
+Any step failure ends the run, whether the step is sequential or
+`parallel: true`: steps still running beside it are cancelled (their error
+says `Cancelled: step N failed`), no further step starts, and the run's
+`error` is the failed step's. Steps that never started appear in `result` with
+`"skipped": true` and the reason (`Not run: step N failed` or
+`Not run: the run was cancelled`).
+
 Every run — API, the dashboard's "Run now" and the cron scheduler — goes
 through one bounded queue: `workflow.max_concurrent_runs` (default 4) run at
 once and `workflow.max_queued_runs` (default 64) may wait. When the queue is

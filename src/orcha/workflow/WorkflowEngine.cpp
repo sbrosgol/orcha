@@ -356,10 +356,15 @@ namespace Orcha::Workflow {
         // The run is cancelled by the engine's token (shutdown) or by the
         // enclosing run's token when this is a nested run_job. Installing the
         // run token in the ExecutionContext lets nested runs inherit it.
+        // The engine also stops it itself when a step fails, so steps still
+        // running beside the failed one are cancelled.
         std::stop_source run_stop;
+        const std::stop_token parent_stop = ExecutionContext::stop_token();
         std::stop_callback on_engine_cancel(options_.cancel, [&run_stop] { run_stop.request_stop(); });
-        std::stop_callback on_parent_cancel(ExecutionContext::stop_token(),
-                                            [&run_stop] { run_stop.request_stop(); });
+        std::stop_callback on_parent_cancel(parent_stop, [&run_stop] { run_stop.request_stop(); });
+        const auto cancelled_from_outside = [&] {
+            return options_.cancel.stop_requested() || parent_stop.stop_requested();
+        };
         ExecutionContext::StopScope stop_scope(run_stop.get_token());
 
         WorkflowResult result;
@@ -395,7 +400,19 @@ namespace Orcha::Workflow {
         // parameters each ran with. Guarded by results_mutex.
         std::vector<size_t> completion_order;
         std::vector<Orcha::Json> executed_params(step_count);
+        // The step whose failure ended the run (the first to fail, in time);
+        // guarded by results_mutex.
+        std::optional<size_t> first_failure;
         const auto context = ExecutionContext::capture();
+
+        // Why a step is cancelled: a cancel from outside, or a failed step.
+        const auto cancel_reason = [&]() -> std::string {
+            std::lock_guard lock(results_mutex);
+            if (first_failure && !cancelled_from_outside()) {
+                return "Cancelled: step " + std::to_string(*first_failure + 1) + " failed";
+            }
+            return "Cancelled";
+        };
 
         // Runs step i after every step it references has finished, so a
         // reference to a still-running parallel step never sees a blank result.
@@ -436,7 +453,7 @@ namespace Orcha::Workflow {
 
             if (run_stop.stop_requested()) {
                 step_result.success = false;
-                step_result.error_message = "Cancelled";
+                step_result.error_message = cancel_reason();
                 step_result.failure = StepFailure::Cancelled;
             } else if (deadline && step_start >= *deadline) {
                 step_result.success = false;
@@ -490,9 +507,11 @@ namespace Orcha::Workflow {
                 } else if (!step_result.success && run_stop.stop_requested()) {
                     step_result.failure = StepFailure::Cancelled;
                     if (step_result.error_message.rfind("Cancelled", 0) != 0) {
+                        const auto reason = cancel_reason();
                         step_result.error_message = step_result.error_message.empty()
-                            ? std::string("Cancelled")
-                            : "Cancelled: " + step_result.error_message;
+                            ? reason
+                            : reason + (reason == "Cancelled" ? ": " : " (") + step_result.error_message +
+                                  (reason == "Cancelled" ? "" : ")");
                     }
                 }
             }
@@ -544,12 +563,21 @@ namespace Orcha::Workflow {
             step_result.name = step.name.value_or("");
 
             log_step_complete(step_result, static_cast<int>(i));
+            bool stop_the_rest = false;
             {
                 std::lock_guard lock(results_mutex);
                 result.step_results[i] = step_result;
                 if (step_result.success) {
                     completion_order.push_back(i);
+                } else if (!first_failure) {
+                    first_failure = i;
+                    stop_the_rest = true;
                 }
+            }
+            // Any failure ends the run: steps running beside it (parallel)
+            // are cancelled and no further step starts.
+            if (stop_the_rest) {
+                run_stop.request_stop();
             }
             return step_result;
         };
@@ -564,6 +592,10 @@ namespace Orcha::Workflow {
 
         try {
             for (size_t i = 0; i < step_count; ++i) {
+                // A failure or cancel ended the run: the rest are skipped.
+                if (run_stop.stop_requested()) {
+                    break;
+                }
                 const auto& step = definition.steps[i];
                 log_step_start(step, static_cast<int>(i));
 
@@ -581,7 +613,10 @@ namespace Orcha::Workflow {
                         if (have_slot) ++parallel_running;
                     }
                     if (!have_slot) {
-                        (void)run_step(i);
+                        if (run_stop.stop_requested()) {
+                            break;   // skipped, like the steps after it
+                        }
+                        (void)run_step(i);   // records the timeout
                         continue;
                     }
                     // in_flight is pre-sized and only element i is written
@@ -613,15 +648,29 @@ namespace Orcha::Workflow {
         wait_all();
 
         // All tasks have finished: no more concurrent access to the results.
+        // Steps that never started are reported as skipped, with the reason.
+        const std::string skip_reason = first_failure && result.step_results[*first_failure].failure != StepFailure::Cancelled
+            ? "Not run: step " + std::to_string(*first_failure + 1) + " failed"
+            : "Not run: the run was cancelled";
+        for (size_t i = 0; i < step_count; ++i) {
+            auto& r = result.step_results[i];
+            if (r.step_index < 0) {
+                r.skipped = true;
+                r.success = false;
+                r.step_index = static_cast<int>(i);
+                r.command_name = definition.steps[i].command_name;
+                r.name = definition.steps[i].name.value_or("");
+                r.error_message = skip_reason;
+            }
+        }
         result.success = std::ranges::all_of(result.step_results,
             [](const auto& r) { return r.success; });
         if (!result.success) {
-            for (const auto& r : result.step_results) {
-                if (!r.success && !r.error_message.empty()) {
-                    result.error_message = r.error_message;
-                    break;
-                }
-            }
+            // The run failed because of the first step to fail, not because
+            // of the steps that were cancelled or skipped after it.
+            result.error_message = first_failure
+                ? result.step_results[*first_failure].error_message
+                : std::string("Cancelled");
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.

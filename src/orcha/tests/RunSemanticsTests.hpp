@@ -2,7 +2,9 @@
 // RunSemanticsTests.hpp - What a run means on its failure paths
 //
 // Strict timeout_ms parsing; placeholders that refer to no earlier step are
-// rejected, and a step whose referenced step failed never runs.
+// rejected, and a step whose referenced step failed never runs. Any failure
+// ends the run: parallel siblings are cancelled, the run reports the step
+// that failed first, and steps that never started are marked skipped.
 //
 
 #pragma once
@@ -15,6 +17,7 @@
 #include "../jobs/SqliteJobStore.hpp"
 
 #include "Assertions.hpp"
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -146,11 +149,70 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_step_never_runs_on_failed_reference\n";
     }
 
+    // A failed step left `parallel: true` siblings running to completion,
+    // and the run's error was the first failed step by index (possibly a
+    // sibling) rather than the step that failed.
+    inline void test_failure_cancels_parallel_siblings() {
+        using resilience::step;
+        using Clock = std::chrono::steady_clock;
+        resilience::Fixture fx;
+        Json sibling = step("wait", {{"ms", 5000}});
+        sibling["parallel"] = true;
+        Json last = step("plain");
+        last["name"] = "after";
+
+        const auto start = Clock::now();
+        auto result = resilience::run(fx.engine(), Json{{"steps", Json::array({
+            sibling, step("flaky", {{"n", 1}, {"fail", true}}), last})}});
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT(elapsed < std::chrono::milliseconds(1500));
+        ORCHA_ASSERT_EQ(result.error_message, std::string("downstream down"));
+        ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Cancelled: step 2 failed (stopped)"));
+        ORCHA_ASSERT_FALSE(result.step_results[0].skipped);
+        ORCHA_ASSERT(result.step_results[2].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 failed"));
+
+        // A skipped step is identified in the result (it used to be an
+        // anonymous {"success": false, "error_message": ""}).
+        const Json skipped = result.to_json()[2];
+        ORCHA_ASSERT(skipped["skipped"] == true && skipped["success"] == false);
+        ORCHA_ASSERT(skipped["command"] == "plain" && skipped["name"] == "after" && skipped["step"] == 2);
+        ORCHA_ASSERT(!result.to_json()[0].contains("skipped"));
+        std::cout << "[PASS] test_failure_cancels_parallel_siblings\n";
+    }
+
+    // A failed parallel step did not stop the run: the steps after it kept
+    // starting, and the run only failed at the end.
+    inline void test_parallel_failure_stops_the_run() {
+        using resilience::step;
+        using Clock = std::chrono::steady_clock;
+        resilience::Fixture fx;
+        Json failing = step("undoable", {{"id", "A"}, {"ms", 50}, {"fail", true}});
+        failing["parallel"] = true;
+
+        const auto start = Clock::now();
+        auto result = resilience::run(fx.engine(), Json{{"steps", Json::array({
+            failing, step("wait", {{"ms", 5000}}), step("flaky", {{"n", 1}})})}});
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+
+        ORCHA_ASSERT_FALSE(result.success);
+        ORCHA_ASSERT(elapsed < std::chrono::milliseconds(1500));
+        ORCHA_ASSERT_EQ(result.error_message, std::string("step failed"));
+        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Cancelled: step 1 failed (stopped)"));
+        ORCHA_ASSERT(result.step_results[2].skipped);
+        ORCHA_ASSERT_EQ(fx.flaky->calls.load(), 0);
+        std::cout << "[PASS] test_parallel_failure_stops_the_run\n";
+    }
+
     inline void run_run_semantics_tests() {
         std::cout << "\n-- Run semantics --\n";
         test_timeout_ms_parsed_strictly();
         test_placeholder_references_validated();
         test_step_never_runs_on_failed_reference();
+        test_failure_cancels_parallel_siblings();
+        test_parallel_failure_stops_the_run();
     }
 
 } // namespace Orcha::Tests

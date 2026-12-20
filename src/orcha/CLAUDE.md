@@ -104,7 +104,13 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `ExecutionContext`, never in `thread_local` globals. Anything that spawns a
   thread for a step must `capture()` and install a `Scope`.
 - **Placeholders** (`{{stepN.output.x}}`, `{{steps.name.output.x}}`) resolve in a
-  single pass; never re-scan substituted text.
+  single pass; never re-scan substituted text. Each must refer to an earlier
+  step (`reference_error()`, checked in `from_json` and `execute`); a step whose
+  referenced step failed is not run.
+- **Failure ends the run**: the first step to fail (sequential or `parallel`)
+  stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
+  and no further step starts; never-started steps get `skipped: true` with the
+  reason; the run's `error_message` is the first failure's.
 - **Untrusted JSON** from HTTP goes through `parse_json_bounded()` (depth 64).
   YAML bodies (YAML `Content-Type` on `/workflow`, `/api/jobs`,
   `/api/definitions/convert`)
