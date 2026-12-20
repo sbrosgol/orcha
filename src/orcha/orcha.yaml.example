@@ -81,6 +81,17 @@ workflow:
     reset_timeout_ms: 30000    # how long it stays open before a probe is allowed
 
 # Jobs: saved workflows + run history (SQLite-backed) + cron scheduler.
+# Server-side secrets for workflows: a workflow lists the names it uses
+# ("secrets": ["db_password"]) and refers to them as {{secrets.db_password}}.
+# Values are read at each run and masked (***) in everything a run stores,
+# returns or logs. Both sources are off unless set; files win over env vars.
+# Anyone who can submit a workflow (API token or admin) can use, and so read,
+# every secret here: put only workflow secrets in it, never the server's own
+# files (refused anyway: server secret, job database, admin account, config).
+secrets:
+  directory: ""                 # one file per secret, e.g. "/run/secrets" (Docker/Kubernetes)
+  env_prefix: ""                # e.g. "APP_SECRET_": db_password -> APP_SECRET_DB_PASSWORD (never ORCHA_*)
+
 jobs:
   # If this file cannot be opened the server still starts, with an in-memory
   # store (logged as an error, flagged in the dashboard and GET /api/runs).
@@ -89,7 +100,8 @@ jobs:
   # Server secret (step idempotency keys; encryption of run arguments/outputs).
   # Default: "<db_path>.key". Keep it off the database's volume or backups so a
   # copy of the database alone reveals nothing (e.g. a Docker secret:
-  # /run/secrets/orcha-key). Back it up: without it stored arguments read as null.
-  # secret_file: "/run/secrets/orcha-key"
+  # /run/orcha/server.key; never inside secrets.directory, which workflows can
+  # read). Back it up: without it stored arguments read as null.
+  # secret_file: "/run/orcha/server.key"
   scheduler_enabled: true       # run due jobs (schedule_cron) on a timer
   scheduler_tick_seconds: 30    # how often the scheduler checks (< 60)

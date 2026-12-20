@@ -23,6 +23,55 @@ idempotency keys, HTTP-first async runs, signed plugins, limits).
 4. Anything in "Decisions" that isn't settled yet is the user's call: ask, giving
    the recommendation, before building on it.
 
+## Status (updated 2026-12-20)
+
+**Done** (each merged into `dev` and pushed):
+- Phase 0, run semantics: `ed63a45`.
+- Phase 1, activity contract:
+  - step `retry` with `retry_on: [error, timeout]` and in-band
+    `"retryable": false` (`3158fbf`);
+  - plugin ABI 3 with extension points (`9941737`);
+  - workflow `inputs`/`outputs`, `run_job` arguments/outputs, run inputs/outputs
+    encrypted at rest, `jobs.secret_file` (`c2e505b`);
+  - `sensitive` string inputs (`7c06ee3`);
+  - `{{secrets.*}}` from `secrets.directory` / `secrets.env_prefix`
+    (`feat/secrets-provider`, merged 2026-12-20).
+
+**Left from Phases 0–1** (small; pick up before or alongside Phase 2):
+- Nested `run_job` idempotency keys change on each retry of the parent step
+  (review with `orchestration-reviewer` before Phase 2/4).
+- Rollback of cancelled or timed-out steps is not done (documented). The
+  alternative (compensate them and require idempotent rollback) has not been
+  put to the user.
+- Under heavy CPU load, genuine failures in parallel steps that happen at the
+  same time can still be labelled Cancelled.
+- Inputs: the CLI cannot pass arguments (it uses the defaults). An `outputs`
+  path that names a missing field gives `null` (should it fail the run?).
+  There are no stored arguments for scheduled jobs. Should `run_job`'s own
+  in-band errors count against the circuit breaker?
+- Plugin loading: a typed load-error kind (today a substring match). Should
+  an upload refused at `dlopen` also fall back to the bundled plugin? (Ask the
+  user.)
+- Docker: set `ENV ORCHA_JOBS_DB_PATH` to the data volume, and document
+  `secrets.directory=/run/secrets` and `jobs.secret_file` for compose.
+- Secrets, open user decisions:
+  - Who may use server secrets? Today anyone who can submit a workflow (the
+    API token on `POST /workflow`, or admin) can list any secret and so read
+    it (documented). Recommended: only stored jobs (saved by an admin) may
+    declare `secrets`; ad-hoc `/workflow` gets 400, or a config switch.
+    Alternative: a per-secret allowlist of jobs.
+  - `{{secrets.x}}` without a `secrets` key stays plain text, as inputs do.
+    Should it be a 400 instead (the syntax is new)? Also, a reference over
+    128 characters doesn't match and stays text.
+  - On a missing secret, the run keeps its submit-time `inputs` (not
+    re-redacted against provider values). Harmless today.
+- Sensitive values: no test yet for the exception path. Run lists still carry
+  (redacted) `inputs`; consider loading `GET /api/runs/{id}` on select.
+
+**Next**: Phase 2 (composite activities), starting with the semantics spec.
+Optional track AI 1 needs only Phase 0; its provider keys can now come from
+`IStepHost::secret()` / `secrets.*`.
+
 ## The model: WF concept → Orcha
 
 | WF | Orcha |

@@ -90,7 +90,8 @@ namespace Orcha::Workflow {
         const Orcha::Json& input,
         const std::vector<WorkflowStepResult>& previous_results,
         const Orcha::Json& inputs,
-        bool typed_steps) {
+        bool typed_steps,
+        const Orcha::Json& secrets) {
 
         if (input.is_string()) {
             const auto& str = input.get_ref<const std::string&>();
@@ -102,7 +103,7 @@ namespace Orcha::Workflow {
                 if (whole[4].matched && !inputs.is_null()) {
                     return navigate_output(inputs, "." + whole[4].str() + whole[5].str());
                 }
-                if (typed_steps && !whole[4].matched) {
+                if (typed_steps && !whole[4].matched && !whole[6].matched) {
                     const WorkflowStepResult* source = nullptr;
                     if (whole[1].matched) {
                         if (auto pos = parse_position(whole[1]); pos && *pos <= previous_results.size()) {
@@ -120,13 +121,13 @@ namespace Orcha::Workflow {
                     return source ? navigate_output(source->output, whole[3].str()) : Orcha::Json(nullptr);
                 }
             }
-            return resolve_string(str, previous_results, inputs);
+            return resolve_string(str, previous_results, inputs, secrets);
         }
 
         if (input.is_object()) {
             Orcha::Json out = Orcha::Json::object();
             for (const auto& [key, value] : input.items()) {
-                out[key] = resolve(value, previous_results, inputs, typed_steps);
+                out[key] = resolve(value, previous_results, inputs, typed_steps, secrets);
             }
             return out;
         }
@@ -134,7 +135,7 @@ namespace Orcha::Workflow {
         if (input.is_array()) {
             Orcha::Json out = Orcha::Json::array();
             for (const auto& elem : input) {
-                out.push_back(resolve(elem, previous_results, inputs, typed_steps));
+                out.push_back(resolve(elem, previous_results, inputs, typed_steps, secrets));
             }
             return out;
         }
@@ -149,9 +150,10 @@ namespace Orcha::Workflow {
         /// Callable from the command's helper threads (it keeps no state).
         class EngineStepHost final : public Core::IStepHost {
         public:
-            EngineStepHost(std::string command, size_t step, std::shared_ptr<Utils::ILogger> logger)
+            EngineStepHost(std::string command, size_t step, std::shared_ptr<Utils::ILogger> logger,
+                           std::shared_ptr<const Orcha::Json> secret_values = nullptr)
                 : command_(std::move(command)), step_(step), logger_(std::move(logger)),
-                  secrets_(ExecutionContext::capture().secrets) {}
+                  secrets_(ExecutionContext::capture().secrets), secret_values_(std::move(secret_values)) {}
             [[nodiscard]] int version() const noexcept override { return kVersion; }
             void report_progress(const Orcha::Json& progress) const override {
                 if (logger_) {
@@ -162,7 +164,14 @@ namespace Orcha::Workflow {
             }
             void heartbeat() const override {}
             [[nodiscard]] std::optional<std::string> config(std::string_view) const override { return std::nullopt; }
-            [[nodiscard]] std::optional<std::string> secret(std::string_view) const override { return std::nullopt; }
+            /// Only the secrets the workflow declares ("secrets"); they are
+            /// masked in what the run reports, like {{secrets.*}}.
+            [[nodiscard]] std::optional<std::string> secret(std::string_view name) const override {
+                if (!secret_values_) return std::nullopt;
+                const auto it = secret_values_->find(std::string(name));
+                if (it == secret_values_->end() || !it->is_string()) return std::nullopt;
+                return it->get<std::string>();
+            }
         private:
             std::string command_;
             size_t step_;
@@ -170,6 +179,7 @@ namespace Orcha::Workflow {
             /// The run's, taken where the host is made (a step thread): the
             /// command may report progress from threads of its own.
             std::shared_ptr<const std::vector<std::string>> secrets_;
+            std::shared_ptr<const Orcha::Json> secret_values_;   ///< declared secrets by name
         };
 
         /// 32 hex digits, for runs that are not stored.
@@ -224,7 +234,7 @@ namespace Orcha::Workflow {
         // {{inputs.<name>.a.b}} -> group 4 = name, group 5 = the path after it.
         const std::regex& placeholder_pattern() {
             static const std::regex re(
-                R"(\{\{(?:(?:step(\d+)|steps\.([A-Za-z_]\w*))\.output((?:\.\w+)*)|inputs\.([A-Za-z_]\w*)((?:\.\w+)*))\}\})");
+                R"(\{\{(?:(?:step(\d+)|steps\.([A-Za-z_]\w*))\.output((?:\.\w+)*)|inputs\.([A-Za-z_]\w*)((?:\.\w+)*)|secrets\.([A-Za-z_][A-Za-z0-9_.-]{0,127}))\}\})");
             return re;
         }
 
@@ -258,7 +268,8 @@ namespace Orcha::Workflow {
     std::string PlaceholderResolver::resolve_string(
         const std::string& input,
         const std::vector<WorkflowStepResult>& previous_results,
-        const Orcha::Json& inputs) {
+        const Orcha::Json& inputs,
+        const Orcha::Json& secrets) {
 
         // Single left-to-right pass over the ORIGINAL input. Substituted text
         // is never re-scanned, so a step output that itself contains
@@ -274,6 +285,13 @@ namespace Orcha::Workflow {
                           static_cast<size_t>(match.position(0)) - copied_up_to);
             copied_up_to = static_cast<size_t>(match.position(0) + match.length(0));
 
+            if (match[6].matched) {
+                const auto it = secrets.is_object() ? secrets.find(match[6].str()) : secrets.end();
+                // Without a "secrets" declaration: plain text, as before.
+                result += (secrets.is_object() && it != secrets.end() && it->is_string())
+                    ? it->get<std::string>() : match.str(0);
+                continue;
+            }
             if (match[4].matched) {
                 if (inputs.is_null()) {
                     // No inputs declared: plain text, as before inputs existed.
@@ -327,6 +345,8 @@ namespace Orcha::Workflow {
             for (std::sregex_iterator it(str.begin(), str.end(), re), end; it != end; ++it) {
                 if ((*it)[4].matched) {
                     out.inputs.push_back((*it)[4].str());
+                } else if ((*it)[6].matched) {
+                    out.secrets.push_back((*it)[6].str());
                 } else if ((*it)[1].matched) {
                     out.positions.push_back(position_or_sentinel((*it)[1]));
                 } else {
@@ -811,6 +831,28 @@ namespace Orcha::Workflow {
             def.inputs = parse_inputs(json.at("inputs"));
             def.declares_inputs = true;
         }
+        if (json.contains("secrets")) {
+            const auto& list = json.at("secrets");
+            if (!list.is_array()) {
+                throw std::invalid_argument("'secrets' must be an array of secret names");
+            }
+            if (list.size() > kMaxWorkflowInputs) {
+                throw std::invalid_argument("'secrets' lists " + std::to_string(list.size()) +
+                                            " names; at most " + std::to_string(kMaxWorkflowInputs) + " are allowed");
+            }
+            for (const auto& item : list) {
+                if (!item.is_string() || !Core::valid_secret_name(item.get<std::string>())) {
+                    throw std::invalid_argument("'secrets' entries must be names matching "
+                                                "[A-Za-z_][A-Za-z0-9_.-]* (at most 128 characters)");
+                }
+                const auto name = item.get<std::string>();
+                if (std::find(def.secrets.begin(), def.secrets.end(), name) != def.secrets.end()) {
+                    throw std::invalid_argument("'secrets' lists '" + name + "' twice");
+                }
+                def.secrets.push_back(name);
+            }
+            def.declares_secrets = true;
+        }
         if (json.contains("arguments")) {
             // Values belong to a run (POST /workflow's "arguments", a job's
             // run request), never to the stored definition.
@@ -876,6 +918,15 @@ namespace Orcha::Workflow {
                 return who + " refers to input '" + *name + "' ({{inputs." + *name +
                        "}}), but the workflow declares no such input";
             }
+            if (definition.declares_secrets) {
+                for (const auto& name : refs.secrets) {
+                    if (std::find(definition.secrets.begin(), definition.secrets.end(), name) ==
+                        definition.secrets.end()) {
+                        return who + " refers to secret '" + name + "' ({{secrets." + name +
+                               "}}), but the workflow does not list it in \"secrets\"";
+                    }
+                }
+            }
             for (size_t pos : refs.positions) {
                 const std::string text = "{{step" + std::to_string(pos) + ".output...}}";
                 if (pos == PlaceholderResolver::kPositionOutOfRange) {
@@ -910,6 +961,10 @@ namespace Orcha::Workflow {
             for (const auto& [output, value] : definition.outputs->items()) {
                 const auto refs = PlaceholderResolver::references(value);
                 const std::string who = "Output '" + output + "'";
+                if (definition.declares_secrets && !refs.secrets.empty()) {
+                    return who + " refers to secret '" + refs.secrets.front() +
+                           "': outputs are returned to callers, so they cannot hold secrets";
+                }
                 if (const auto name = undeclared_input(refs.inputs)) {
                     return who + " refers to input '" + *name + "' ({{inputs." + *name +
                            "}}), but the workflow declares no such input";
@@ -956,9 +1011,53 @@ namespace Orcha::Workflow {
         });
         ExecutionContext::SecretsScope secrets_scope(secrets);
 
+        // Declared secrets: read now (a rotated value is picked up by the next
+        // run), masked like sensitive inputs; a missing one fails the run
+        // before any step runs.
+        std::shared_ptr<const Orcha::Json> secret_values;
+        if (definition.declares_secrets) {
+            auto values = std::make_shared<Orcha::Json>(Orcha::Json::object());
+            // Callers see no paths or prefixes (configuration); the log does.
+            const auto fail = [&](const std::string& name, const std::string& why, const std::string& detail) {
+                WorkflowResult failed;
+                failed.success = false;
+                failed.error_message = "Secret '" + name + "' " + why;
+                if (logger_) logger_->warn(failed.error_message + detail);
+                return failed;
+            };
+            for (const auto& name : definition.secrets) {
+                if (!options_.secrets) {
+                    return fail(name, "is not available: no secrets provider is configured "
+                                      "(secrets.directory, secrets.env_prefix)", "");
+                }
+                std::optional<std::string> value;
+                try {
+                    value = options_.secrets->get(name);
+                } catch (const Core::SecretReadError& ex) {
+                    return fail(name, std::string("cannot be used: ") + ex.what(),
+                                " (looked for " + options_.secrets->describe() + ")");
+                }
+                if (!value) {
+                    return fail(name, "is not available (the server log says where it was looked for)",
+                                ": expected " + options_.secrets->describe());
+                }
+                (*values)[name] = *value;
+                own.push_back(*value);
+                secrets->push_back(std::move(*value));
+            }
+            normalize_secrets(*secrets);
+            normalize_secrets(own);
+            // A secret the enclosing run also has is not hidden from it
+            // (run_job returns real values; that run masks what it stores).
+            std::erase_if(own, [&](const std::string& s) {
+                return std::find(inherited.begin(), inherited.end(), s) != inherited.end();
+            });
+            secret_values = std::move(values);
+        }
+
         WorkflowResult result;
         try {
-            result = run_workflow(definition, arguments);
+            result = run_workflow(definition, arguments, secret_values);
         } catch (const std::exception& ex) {
             throw std::runtime_error(mask_secrets(ex.what(), *secrets));
         }
@@ -987,7 +1086,10 @@ namespace Orcha::Workflow {
     }
 
     WorkflowResult WorkflowEngine::run_workflow(const WorkflowDefinition& definition,
-                                                const Orcha::Json& arguments) {
+                                                const Orcha::Json& arguments,
+                                                const std::shared_ptr<const Orcha::Json>& secret_values) {
+        static const Orcha::Json no_secrets(nullptr);
+        const Orcha::Json& secrets_json = secret_values ? *secret_values : no_secrets;
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
 
@@ -1170,7 +1272,7 @@ namespace Orcha::Workflow {
                         : "; a recovery probe is in progress");
                 breaker = nullptr;   // nothing was admitted, nothing to record
             } else {
-                const EngineStepHost host(step.command_name, i, logger_);
+                const EngineStepHost host(step.command_name, i, logger_, secret_values);
                 const Core::ExecutionControl control(run_stop.get_token(), deadline, attempt,
                                                  key,
                                                  options_.max_step_output_bytes, &host);
@@ -1182,14 +1284,16 @@ namespace Orcha::Workflow {
                 try {
                     if (!resolved_params) {
                         std::lock_guard lock(results_mutex);
-                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results, inputs);
+                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results, inputs,
+                                                                       false, secrets_json);
                         // run_job "arguments" feed typed inputs: there a
                         // whole-value step placeholder keeps its type (a new
                         // param, so no existing definition changes; user decision).
                         if (step.command_name == "run_job" && step.params.is_object() &&
                             step.params.contains("arguments") && resolved_params->is_object()) {
                             (*resolved_params)["arguments"] = PlaceholderResolver::resolve(
-                                step.params.at("arguments"), result.step_results, inputs, /*typed_steps=*/true);
+                                step.params.at("arguments"), result.step_results, inputs, /*typed_steps=*/true,
+                                secrets_json);
                         }
                         executed_params[i] = *resolved_params;
                     }
@@ -1566,7 +1670,7 @@ namespace Orcha::Workflow {
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.
                 roll_back(definition, result, completion_order, executed_params,
-                          options_.cancel.stop_requested(), key_run_id);
+                          options_.cancel.stop_requested(), key_run_id, secret_values);
             }
         }
 
@@ -1578,7 +1682,8 @@ namespace Orcha::Workflow {
                                    const std::vector<size_t>& completion_order,
                                    const std::vector<Orcha::Json>& executed_params,
                                    bool shutting_down,
-                                   const std::string& key_run_id) {
+                                   const std::string& key_run_id,
+                                   const std::shared_ptr<const Orcha::Json>& secret_values) {
         if (logger_) {
             logger_->info(shutting_down
                 ? "Server shutting down; skipping rollback of " +
@@ -1604,7 +1709,7 @@ namespace Orcha::Workflow {
                 rollback.status = StepRollback::Status::NotSupported;
             } else {
                 try {
-                    const EngineStepHost host(step_result.command_name, *it, logger_);
+                    const EngineStepHost host(step_result.command_name, *it, logger_, secret_values);
                     const Core::ExecutionControl control(options_.cancel, std::nullopt,
                                                          std::max(1, step_result.attempts),
                                                          step_key(key_run_id, *it, step_result.command_name,

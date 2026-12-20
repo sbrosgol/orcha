@@ -155,6 +155,28 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     // state persists across runs; workflows opt in with "circuit_breaker": true.
     auto circuit_breakers = std::make_shared<Core::CircuitBreakerRegistry>();
     services.register_singleton<Core::CircuitBreakerRegistry>(circuit_breakers);
+    // {{secrets.<name>}}: files in secrets.directory, then environment
+    // variables with secrets.env_prefix. Neither set: no secrets.
+    {
+        std::vector<std::shared_ptr<const Orcha::Core::ISecretProvider>> providers;
+        if (const auto dir = config.get_string("secrets.directory", ""); !dir.empty()) {
+            // Files the server itself uses are never workflow secrets, even
+            // in (or linked from) that directory.
+            std::vector<std::filesystem::path> protected_files{"orcha.yaml", "config/orcha.yaml",
+                config.get_string("admin.credentials_file", "./orcha-admin.json")};
+            if (const auto key = server_secret_path(config); !key.empty()) protected_files.emplace_back(key);
+            if (const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db"); !db.empty() && db != ":memory:") {
+                for (const char* suffix : {"", "-wal", "-shm", "-journal"}) protected_files.emplace_back(db + suffix);
+            }
+            providers.push_back(std::make_shared<Orcha::Core::DirectorySecretProvider>(dir, std::move(protected_files)));
+        }
+        if (const auto prefix = config.get_string("secrets.env_prefix", ""); !prefix.empty()) {
+            providers.push_back(std::make_shared<Orcha::Core::EnvSecretProvider>(prefix));
+        }
+        if (!providers.empty()) {
+            engine_options.secrets = std::make_shared<Orcha::Core::ChainSecretProvider>(std::move(providers));
+        }
+    }
     engine_options.circuit_breakers = circuit_breakers;
     engine_options.circuit_breaker_config.failure_threshold = static_cast<size_t>(
         std::max<int64_t>(1, config.get_int("workflow.circuit_breaker.failure_threshold", 5)));

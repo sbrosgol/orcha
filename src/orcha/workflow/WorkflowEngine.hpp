@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "../core/SecretProvider.hpp"
 #include "IWorkflowEngine.hpp"
 #include "../core/CircuitBreaker.hpp"
 #include "../core/ICommandRegistry.hpp"
@@ -55,6 +56,7 @@ namespace Orcha::Workflow {
             std::vector<size_t> positions;
             std::vector<std::string> names;  ///< from {{steps.<name>.output...}}
             std::vector<std::string> inputs; ///< from {{inputs.<name>...}}
+            std::vector<std::string> secrets; ///< from {{secrets.<name>}}
         };
 
         /**
@@ -68,6 +70,8 @@ namespace Orcha::Workflow {
          * @param input Input JSON with placeholders.
          * @param previous_results Results from previous steps.
          * @param inputs The run's bound inputs, for {{inputs...}} (null: none).
+         * @param secrets The run's declared secrets by name, for
+         *        {{secrets.<name>}} (null: none declared, plain text).
          * @param typed_steps Whether a string that is exactly one step
          *        placeholder becomes the referenced value with its type (as
          *        in "outputs"). A string that is exactly one {{inputs...}}
@@ -79,13 +83,15 @@ namespace Orcha::Workflow {
             const Orcha::Json& input,
             const std::vector<WorkflowStepResult>& previous_results,
             const Orcha::Json& inputs = Orcha::Json(nullptr),
-            bool typed_steps = false);
+            bool typed_steps = false,
+            const Orcha::Json& secrets = Orcha::Json(nullptr));
 
     private:
         [[nodiscard]] static std::string resolve_string(
             const std::string& input,
             const std::vector<WorkflowStepResult>& previous_results,
-            const Orcha::Json& inputs);
+            const Orcha::Json& inputs,
+            const Orcha::Json& secrets);
 
         static void collect_references(const Orcha::Json& input, References& out);
 
@@ -127,6 +133,9 @@ namespace Orcha::Workflow {
         /// Secret behind step idempotency keys (load_or_create_idempotency_secret);
         /// empty: a random one for this process.
         std::string idempotency_secret;
+        /// Where {{secrets.<name>}} values come from (secrets.* config);
+        /// null: none, so a workflow that declares secrets fails at start.
+        std::shared_ptr<const Core::ISecretProvider> secrets;
     };
 
     /**
@@ -177,7 +186,8 @@ namespace Orcha::Workflow {
     private:
         /// The run itself; execute() masks the run's secrets out of its result.
         [[nodiscard]] WorkflowResult run_workflow(const WorkflowDefinition& definition,
-                                                  const Orcha::Json& arguments);
+                                                  const Orcha::Json& arguments,
+                                                  const std::shared_ptr<const Orcha::Json>& secret_values);
         /// @p text with the current run's secrets masked (for logs).
         [[nodiscard]] static std::string masked(std::string text);
 
@@ -205,7 +215,8 @@ namespace Orcha::Workflow {
                        const std::vector<size_t>& completion_order,
                        const std::vector<Orcha::Json>& executed_params,
                        bool shutting_down,
-                       const std::string& key_run_id);
+                       const std::string& key_run_id,
+                       const std::shared_ptr<const Orcha::Json>& secret_values);
         /// ExecutionControl::idempotency_key() of step @p index (0-based).
         [[nodiscard]] std::string step_key(const std::string& key_run_id, size_t index,
                                            const std::string& command, std::string_view purpose) const;

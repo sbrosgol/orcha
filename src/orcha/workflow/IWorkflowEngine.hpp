@@ -280,6 +280,11 @@ namespace Orcha::Workflow {
         /// Whether the definition has an "inputs" key. Without one,
         /// "{{inputs...}}" is plain text, as it was before inputs existed.
         bool declares_inputs = false;
+        /// Server-side secrets the workflow uses ("secrets"), by name: read
+        /// at run start from EngineOptions::secrets, for {{secrets.<name>}}
+        /// and IStepHost::secret(). Without the key, "{{secrets...}}" is text.
+        std::vector<std::string> secrets;
+        bool declares_secrets = false;
         /// "outputs": names to values that may hold placeholders, evaluated
         /// once after every step succeeded; nullopt = none declared.
         std::optional<Json> outputs;
