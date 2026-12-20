@@ -13,6 +13,7 @@
 #pragma once
 
 #include <chrono>
+#include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -34,6 +35,29 @@ namespace Orcha::Workflow {
             /// Id of the stored run executing on this thread (empty outside one);
             /// the base of each step's idempotency key.
             std::string run_id;
+            /// Values of the run's sensitive inputs, and of every enclosing
+            /// run's (a nested run_job inherits them): masked in what is
+            /// stored, returned and logged. Null = none.
+            std::shared_ptr<const std::vector<std::string>> secrets;
+        };
+
+        [[nodiscard]] static const std::vector<std::string>& secrets() {
+            static const std::vector<std::string> none;
+            const auto& s = current().secrets;
+            return s ? *s : none;
+        }
+
+        /// Installs a run's secrets for the current thread; restores on destruction.
+        class SecretsScope {
+        public:
+            explicit SecretsScope(std::shared_ptr<const std::vector<std::string>> secrets)
+                : saved_(std::exchange(current().secrets, std::move(secrets))) {}
+            ~SecretsScope() { current().secrets = std::move(saved_); }
+            SecretsScope(const SecretsScope&) = delete;
+            SecretsScope& operator=(const SecretsScope&) = delete;
+
+        private:
+            std::shared_ptr<const std::vector<std::string>> saved_;
         };
 
         [[nodiscard]] static const std::string& run_id() { return current().run_id; }

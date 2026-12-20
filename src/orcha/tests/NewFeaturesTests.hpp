@@ -23,6 +23,7 @@
 #include "RetryTests.hpp"
 #include "AbiV3Tests.hpp"
 #include "WorkflowIoTests.hpp"
+#include "SensitiveInputsTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -325,6 +326,7 @@ server:
         run_retry_tests();
         run_abi_v3_tests();
         run_workflow_io_tests();
+        run_sensitive_inputs_tests();
 
         // Async runs
         run_run_queue_tests();

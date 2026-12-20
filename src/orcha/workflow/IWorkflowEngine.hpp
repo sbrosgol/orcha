@@ -10,6 +10,7 @@
 #include <map>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -233,6 +234,10 @@ namespace Orcha::Workflow {
         std::string type = "any";
         std::optional<Json> default_value;
         std::string description;
+        /// Values are secrets: shown and stored as "***", masked in step
+        /// output, errors and logs. Only on type string; never has a
+        /// non-null default (it would sit in the definition in clear).
+        bool sensitive = false;
 
         [[nodiscard]] bool required() const { return !default_value.has_value(); }
         /// Whether @p value has this input's type (never coerced: "3" is a
@@ -302,6 +307,30 @@ namespace Orcha::Workflow {
     [[nodiscard]] Json bind_inputs(const WorkflowDefinition& definition, const Json& arguments,
                                    std::size_t max_bytes = std::numeric_limits<std::size_t>::max());
 
+    /// What stands in for a sensitive value in runs, results and logs.
+    inline constexpr std::string_view kRedacted = "***";
+    /// Shorter secrets are redacted in inputs but not masked inside text
+    /// (masking "a" would garble every output).
+    inline constexpr std::size_t kMinMaskedSecretLength = 4;
+
+    /// The values of @p definition's sensitive inputs in @p bound (bound
+    /// arguments), each also as escaped inside JSON text when that differs.
+    [[nodiscard]] std::vector<std::string> sensitive_values(const WorkflowDefinition& definition,
+                                                            const Json& bound);
+    /// @p bound with each sensitive input's value, and each value equal to a
+    /// secret (its own or one of @p inherited, an enclosing run's), replaced
+    /// by "***"; secrets inside other values masked (mask_secrets).
+    [[nodiscard]] Json redact_inputs(const WorkflowDefinition& definition, const Json& bound,
+                                     const std::vector<std::string>& inherited = {});
+    /// Sorted longest first, without duplicates or empty values, so a secret
+    /// containing another is masked whole.
+    void normalize_secrets(std::vector<std::string>& secrets);
+    /// Every occurrence of a (normalized) secret of at least
+    /// kMinMaskedSecretLength bytes replaced by "***".
+    [[nodiscard]] std::string mask_secrets(std::string text, const std::vector<std::string>& secrets);
+    /// mask_secrets() applied to every string in @p value (not to keys).
+    void mask_secrets(Json& value, const std::vector<std::string>& secrets);
+
     /// The first input (by name) that has no default, if any: a run that
     /// supplies no arguments (the scheduler, the CLI) cannot bind it.
     [[nodiscard]] std::optional<std::string> first_required_input(const WorkflowDefinition& definition);
@@ -323,6 +352,9 @@ namespace Orcha::Workflow {
         /// The evaluated "outputs", or null unless the run succeeded and the
         /// workflow declares outputs. Not serialized.
         Json outputs = Json(nullptr);
+        /// outputs as handed to a calling run (run_job): masked only for this
+        /// run's own sensitive values, not the caller's. Not serialized.
+        Json caller_outputs = Json(nullptr);
 
         [[nodiscard]] Json to_json() const {
             Json arr = Json::array();

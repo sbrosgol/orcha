@@ -150,12 +150,14 @@ namespace Orcha::Workflow {
         class EngineStepHost final : public Core::IStepHost {
         public:
             EngineStepHost(std::string command, size_t step, std::shared_ptr<Utils::ILogger> logger)
-                : command_(std::move(command)), step_(step), logger_(std::move(logger)) {}
+                : command_(std::move(command)), step_(step), logger_(std::move(logger)),
+                  secrets_(ExecutionContext::capture().secrets) {}
             [[nodiscard]] int version() const noexcept override { return kVersion; }
             void report_progress(const Orcha::Json& progress) const override {
                 if (logger_) {
                     logger_->debug("Step " + std::to_string(step_ + 1) + " (" + command_ + ") progress: " +
-                                   utf8_prefix(progress.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace), 512));
+                                   utf8_prefix(mask_secrets(progress.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace),
+                                                            secrets_ ? *secrets_ : std::vector<std::string>{}), 512));
                 }
             }
             void heartbeat() const override {}
@@ -165,6 +167,9 @@ namespace Orcha::Workflow {
             std::string command_;
             size_t step_;
             std::shared_ptr<Utils::ILogger> logger_;
+            /// The run's, taken where the host is made (a step thread): the
+            /// command may report progress from threads of its own.
+            std::shared_ptr<const std::vector<std::string>> secrets_;
         };
 
         /// 32 hex digits, for runs that are not stored.
@@ -577,10 +582,25 @@ namespace Orcha::Workflow {
                         input.description = value.get<std::string>();
                     } else if (key == "default") {
                         input.default_value = value;
+                    } else if (key == "sensitive") {
+                        if (!value.is_boolean()) {
+                            throw std::invalid_argument("'inputs." + name + ".sensitive' must be true or false");
+                        }
+                        input.sensitive = value.get<bool>();
                     } else {
                         throw std::invalid_argument(where + " has unknown key '" + key +
-                                                    "'; expected type, default, description");
+                                                    "'; expected type, default, description, sensitive");
                     }
+                }
+                if (input.sensitive && input.type != "string") {
+                    // Masking finds text; numbers, booleans and nested values it cannot hide reliably.
+                    throw std::invalid_argument("'inputs." + name + "' is sensitive, so its type must be string");
+                }
+                if (input.sensitive && input.default_value && !input.default_value->is_null()) {
+                    // The definition is stored and shown in clear.
+                    throw std::invalid_argument("'inputs." + name + "' is sensitive, so it cannot have a default "
+                                                "(it would be stored in the definition in clear); pass the value "
+                                                "as an argument, or use default: null to make it optional");
                 }
                 // null is a valid default of any type: the input is optional.
                 if (input.default_value && !input.accepts(*input.default_value)) {
@@ -609,6 +629,92 @@ namespace Orcha::Workflow {
             return json;
         }
     } // namespace
+
+    std::vector<std::string> sensitive_values(const WorkflowDefinition& definition, const Json& bound) {
+        std::vector<std::string> out;
+        if (!bound.is_object()) return out;
+        for (const auto& [name, input] : definition.inputs) {
+            if (!input.sensitive) continue;
+            const auto it = bound.find(name);
+            if (it == bound.end() || !it->is_string()) continue;
+            const auto& value = it->get_ref<const std::string&>();
+            out.push_back(value);
+            // As it appears inside serialized JSON (quotes, backslashes, control characters).
+            const auto quoted = it->dump(-1, ' ', false, Json::error_handler_t::replace);
+            if (quoted.size() > 2 && quoted.compare(1, quoted.size() - 2, value) != 0) {
+                out.push_back(quoted.substr(1, quoted.size() - 2));
+            }
+        }
+        return out;
+    }
+
+    Json redact_inputs(const WorkflowDefinition& definition, const Json& bound,
+                       const std::vector<std::string>& inherited) {
+        if (!bound.is_object()) return bound;
+        std::vector<std::string> secrets = inherited;
+        const auto own = sensitive_values(definition, bound);
+        secrets.insert(secrets.end(), own.begin(), own.end());
+        normalize_secrets(secrets);
+        Json out = bound;
+        for (auto& [name, value] : out.items()) {
+            if (value.is_null()) continue;
+            const auto input = definition.inputs.find(name);
+            const bool sensitive = input != definition.inputs.end() && input->second.sensitive;
+            // A short secret is not masked inside text, but a value equal to one is.
+            const bool equal_secret = value.is_string() &&
+                std::find(secrets.begin(), secrets.end(), value.get_ref<const std::string&>()) != secrets.end();
+            if (sensitive || equal_secret) {
+                value = std::string(kRedacted);
+            } else {
+                mask_secrets(value, secrets);   // e.g. "Bearer <parent's token>", nested fields
+            }
+        }
+        return out;
+    }
+
+    void normalize_secrets(std::vector<std::string>& secrets) {
+        std::erase_if(secrets, [](const std::string& s) { return s.empty(); });
+        std::sort(secrets.begin(), secrets.end(), [](const std::string& a, const std::string& b) {
+            return a.size() != b.size() ? a.size() > b.size() : a < b;
+        });
+        secrets.erase(std::unique(secrets.begin(), secrets.end()), secrets.end());
+    }
+
+    std::string mask_secrets(std::string text, const std::vector<std::string>& secrets) {
+        // Every match of every secret in the original text, merged, then one
+        // copy: overlapping secrets are hidden whole, and the cost stays
+        // linear in the text whatever the number of matches.
+        std::vector<std::pair<std::size_t, std::size_t>> spans;
+        for (const auto& secret : secrets) {
+            if (secret.size() < kMinMaskedSecretLength) continue;
+            for (std::size_t at = text.find(secret); at != std::string::npos; at = text.find(secret, at + 1)) {
+                spans.emplace_back(at, at + secret.size());
+            }
+        }
+        if (spans.empty()) return text;
+        std::sort(spans.begin(), spans.end());
+        std::string out;
+        out.reserve(text.size());
+        std::size_t copied = 0;
+        for (std::size_t i = 0; i < spans.size();) {
+            auto [begin, end] = spans[i];
+            for (++i; i < spans.size() && spans[i].first <= end; ++i) end = std::max(end, spans[i].second);
+            out.append(text, copied, begin - copied);
+            out.append(kRedacted);
+            copied = end;
+        }
+        out.append(text, copied, std::string::npos);
+        return out;
+    }
+
+    void mask_secrets(Json& value, const std::vector<std::string>& secrets) {
+        if (secrets.empty()) return;
+        if (value.is_string()) {
+            value = mask_secrets(value.get<std::string>(), secrets);
+        } else if (value.is_structured()) {
+            for (auto& item : value) mask_secrets(item, secrets);
+        }
+    }
 
     bool WorkflowInput::accepts(const Json& value) const {
         if (value.is_null() && default_value && default_value->is_null()) return true;
@@ -833,6 +939,55 @@ namespace Orcha::Workflow {
 
     WorkflowResult WorkflowEngine::execute(const WorkflowDefinition& definition,
                                            const Orcha::Json& arguments) {
+        // Secrets of this run (its sensitive inputs) and of any enclosing
+        // run: installed for the steps (masked in logs and nested runs), then
+        // masked out of everything the result reports.
+        const std::vector<std::string> inherited = ExecutionContext::secrets();
+        auto secrets = std::make_shared<std::vector<std::string>>(inherited);
+        std::vector<std::string> own;
+        try {
+            own = sensitive_values(definition, bind_inputs(definition, arguments, options_.max_step_output_bytes));
+        } catch (const std::exception&) {}   // run_workflow reports the binding error (no values in it)
+        secrets->insert(secrets->end(), own.begin(), own.end());
+        normalize_secrets(*secrets);
+        normalize_secrets(own);
+        std::erase_if(own, [&](const std::string& s) {
+            return std::find(inherited.begin(), inherited.end(), s) != inherited.end();
+        });
+        ExecutionContext::SecretsScope secrets_scope(secrets);
+
+        WorkflowResult result;
+        try {
+            result = run_workflow(definition, arguments);
+        } catch (const std::exception& ex) {
+            throw std::runtime_error(mask_secrets(ex.what(), *secrets));
+        }
+        // For a caller that is itself a run (run_job): the enclosing run's
+        // secrets stay usable, as with inline steps (that run masks what it
+        // stores); only this run's own are hidden from it.
+        result.caller_outputs = result.outputs;
+        mask_secrets(result.caller_outputs, own);
+        if (!secrets->empty()) {
+            const auto& s = *secrets;
+            result.error_message = mask_secrets(std::move(result.error_message), s);
+            mask_secrets(result.outputs, s);
+            for (auto& step : result.step_results) {
+                step.error_message = mask_secrets(std::move(step.error_message), s);
+                mask_secrets(step.output, s);
+                if (step.rollback) step.rollback->message = mask_secrets(std::move(step.rollback->message), s);
+                for (auto& attempt : step.failed_attempts) attempt.error = mask_secrets(std::move(attempt.error), s);
+            }
+        }
+        result.inputs = redact_inputs(definition, result.inputs, ExecutionContext::secrets());
+        return result;
+    }
+
+    std::string WorkflowEngine::masked(std::string text) {
+        return mask_secrets(std::move(text), ExecutionContext::secrets());
+    }
+
+    WorkflowResult WorkflowEngine::run_workflow(const WorkflowDefinition& definition,
+                                                const Orcha::Json& arguments) {
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
 
@@ -1192,7 +1347,7 @@ namespace Orcha::Workflow {
                 FailedAttempt failed;
                 failed.attempt = attempt;
                 failed.failure = a.result.failure == StepFailure::Timeout ? "timeout" : "error";
-                failed.error = utf8_prefix(a.result.error_message, 512);
+                failed.error = utf8_prefix(masked(a.result.error_message), 512);   // mask, then cut
                 failed.duration_ms = std::chrono::duration_cast<milliseconds>(Clock::now() - attempt_started).count();
                 failed.delay_ms = delay_ms;
                 failed_attempts.push_back(std::move(failed));
@@ -1391,7 +1546,7 @@ namespace Orcha::Workflow {
             }
             if (outputs_error) {
                 result.success = false;
-                if (logger_) logger_->warn(*outputs_error);
+                if (logger_) logger_->warn(masked(*outputs_error));
             }
         }
         if (!result.success) {
@@ -1469,7 +1624,7 @@ namespace Orcha::Workflow {
             if (rollback.status == StepRollback::Status::Failed) {
                 if (logger_) {
                     logger_->warn("Rollback of step " + std::to_string(*it + 1) + " (" +
-                                  step_result.command_name + ") failed: " + rollback.message);
+                                  step_result.command_name + ") failed: " + masked(rollback.message));
                 }
                 halted = definition.rollback == RollbackStrategy::Reverse;
             }
@@ -1579,7 +1734,7 @@ namespace Orcha::Workflow {
                               " completed successfully");
             } else {
                 logger_->warn("Step " + std::to_string(index + 1) +
-                             " failed: " + result.error_message);
+                             " failed: " + masked(result.error_message));
             }
         }
     }

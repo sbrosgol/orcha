@@ -112,7 +112,7 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_EQ(parse_error(with({{"inputs", {{"env", "string"}}}})),
                         std::string("'inputs.env' must be an object with optional type, default, description"));
         ORCHA_ASSERT_EQ(parse_error(with({{"inputs", {{"env", {{"typ", "string"}}}}}})),
-                        std::string("'inputs.env' has unknown key 'typ'; expected type, default, description"));
+                        std::string("'inputs.env' has unknown key 'typ'; expected type, default, description, sensitive"));
         ORCHA_ASSERT_EQ(parse_error(with({{"inputs", {{"env", {{"type", "str"}}}}}})),
                         std::string("'inputs.env.type' must be one of string, integer, number, boolean, object, array, any"));
         ORCHA_ASSERT_EQ(parse_error(with({{"inputs", {{"n", {{"type", "integer"}, {"default", "1"}}}}}})),

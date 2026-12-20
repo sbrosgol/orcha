@@ -81,6 +81,7 @@ namespace Orcha::Jobs {
                                                             std::string_view field) const;
         [[nodiscard]] Json open_field(const std::string& text, const std::string& run_id,
                                       std::string_view field) const;
+        void open_fields(RunRecord& run, const std::string& inputs, const std::string& outputs) const;
 
         size_t prune_runs_locked(size_t keep);
 

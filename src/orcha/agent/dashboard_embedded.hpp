@@ -856,7 +856,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         <button type="button" class="btn ghost sm icon" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
       <div class="bd">
         <div id="raErr" class="alert err" role="alert" tabindex="-1" style="display:none"><svg class="i"><use href="#i-alert"/></svg><span></span></div>
-        <p class="muted" style="margin-top:0">Values are stored encrypted with the run and shown in its history to admins.</p>
+        <p class="muted" id="raIntro" style="margin-top:0">Values are stored encrypted with the run and shown in its history to admins.</p>
         <div id="raFields"></div>
       </div>
       <div class="ft"><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button>
@@ -1946,8 +1946,11 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const ioCard = (label, v) => `<details class="outcard"${label==='Inputs'?'':' open'}><summary>${icon('chev','chev')}<strong>${label}</strong>${label==='Inputs'&&v&&typeof v==='object'?`<span class="muted">${Object.keys(v).length} value${Object.keys(v).length===1?'':'s'}</span>`:''}</summary>`+
         `<pre${v==null?' class="faint"':''}>${esc(v==null?(label==='Outputs'?'(no outputs)':'(none)'):JSON.stringify(v,null,2))}</pre></details>`;
       // Shown when the run has inputs or outputs (from the stored run, not the job).
-      const io = (run.inputs!=null || run.outputs!=null)
-        ? `<div class="runio">${run.inputs!=null?ioCard('Inputs',run.inputs):''}${ioCard('Outputs',run.outputs)}</div>` : '';
+      // Stored values the server cannot decrypt (its key changed) read as null: say so.
+      const unread = Array.isArray(run.unreadable_fields) ? run.unreadable_fields.filter(f=>f==='inputs'||f==='outputs') : [];
+      const unreadNote = unread.length ? `<div class="alert info">${icon('info')}<span>This run's ${unread.join(' and ')} can't be decrypted: the server's secret key changed since the run. Restore the original key file to see them.</span></div>` : '';
+      const io = unreadNote + ((run.inputs!=null || run.outputs!=null)
+        ? `<div class="runio">${run.inputs!=null?ioCard('Inputs',run.inputs):''}${ioCard('Outputs',run.outputs)}</div>` : '');
       if(!steps.length){
         el.innerHTML=head+(runErr||'<div class="muted">No step output recorded for this run.</div>')+io;
         return;
@@ -2013,6 +2016,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         else $('raErr').focus();
       };
       $('raErr').style.display='none';
+      const anySecret = entries.some(([,d])=>d && d.sensitive===true);
+      $('raIntro').textContent = 'Values are stored encrypted with the run and shown in its history to admins.' +
+        (anySecret ? ' Sensitive values are never stored: the history shows ***.' : '');
       $('raFields').innerHTML = entries.map(([name,d],i)=>{
         d = (d && typeof d==='object') ? d : {};
         const type = typeof d.type==='string' ? d.type : 'any';
@@ -2020,14 +2026,17 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         const def = has ? d.default : undefined;
         const fid = 'raF'+i;
         const label = `<label for="${fid}">${esc(name)}${has?'':'<span class="req" aria-hidden="true">*</span>'} <span class="muted mono">${esc(type)}</span></label>`;
-        const hint = `<div class="hint" id="${fid}h">${esc(d.description||'')}${has?'':(d.description?' · ':'')+'Required'}</div>`;
+        const secret = d.sensitive===true;
+        const notes = [d.description||'', has?'':'Required', secret?'Sensitive: shown as *** in run history':''].filter(Boolean);
+        const hint = `<div class="hint" id="${fid}h">${esc(notes.join(' · '))}</div>`;
         const attrs = `id="${fid}" data-name="${esc(name)}" data-type="${esc(type)}" aria-describedby="${fid}h"${has?'':' aria-required="true"'}`;
         let control;
         if(type==='boolean'){
           control = `<select class="input" ${attrs}>${has?'':'<option value="">— choose —</option>'}<option value="true"${def===true?' selected':''}>true</option><option value="false"${def===false?' selected':''}>false</option></select>`;
         } else if(kinds[type]){
           const v = def==null ? '' : String(def);
-          control = `<input class="input" type="${kinds[type]}"${type==='integer'?' step="1"':type==='number'?' step="any"':''} ${attrs} value="${esc(v)}" autocomplete="off" />`;
+          const itype = secret && type==='string' ? 'password' : kinds[type];
+          control = `<input class="input" type="${itype}"${type==='integer'?' step="1"':type==='number'?' step="any"':''} ${attrs} value="${esc(v)}" autocomplete="${secret?'new-password':'off'}" />`;
         } else {
           const v = has ? JSON.stringify(def,null,2) : '';
           control = `<textarea class="input" spellcheck="false" ${attrs} placeholder="JSON">${esc(v)}</textarea>`;

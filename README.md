@@ -210,6 +210,24 @@ outputs:
   replicas: "{{inputs.replicas}}"
 ```
 
+- **Sensitive inputs**: `sensitive: true` marks a `string` input whose value
+  is a secret (other types are refused: numbers and structures cannot be
+  masked reliably). Steps get the real value; everything else shows `"***"`:
+  the run's `inputs` (the value is never stored, not even encrypted), the
+  run's `outputs`, step outputs, errors and log lines, where every occurrence
+  of the value (4 bytes or longer; also as escaped inside JSON text) is
+  masked, in string values (not object keys). A sensitive input cannot have
+  a default other than `null`, since the definition is stored and shown in
+  clear, so a scheduled job cannot use one.
+  - **Nested runs**: a `run_job` child that is passed the value masks it in
+    its own run too, whatever its own declaration, including inside other
+    arguments (`"Bearer {{inputs.token}}"`). The child's `outputs` reach the
+    parent with the parent's values intact, so a parent can use what a child
+    builds from its secret, as with inline steps; the child's own sensitive
+    values reach the parent as `***`.
+  - **Not masked**: the value after a command transforms it (base64,
+    URL-encoding, hashing, a substring) or splits it across output fields.
+  - The dashboard's run form uses a password field for sensitive inputs.
 - **Declarations**: `type` is `string`, `integer`, `number`, `boolean`,
   `object`, `array` or `any` (the default); an input without `default` is
   required (`default: null` makes it optional, and then `null` is accepted
@@ -263,10 +281,11 @@ key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_fil
 - Only those two fields are encrypted. Step outputs, errors and the job
   definition (input defaults) are stored as they are: a step that prints a
   secret stores it, and a `run_job` step's output, which includes the child's
-  `outputs`, is a step output too.
+  `outputs`, is a step output too. Declare such inputs `sensitive` to keep
+  their values out of all of these.
 - If the key file is lost or replaced, stored arguments and outputs read as
-  `null` (everything else is unaffected), and the server logs an error at
-  startup. The command-line runner uses the key file if it exists and
+  `null` (everything else is unaffected), the run lists them in
+  `unreadable_fields`, and the server logs an error at startup. The command-line runner uses the key file if it exists and
   otherwise stores no arguments.
 
 Arguments are substituted verbatim: in a `shell_exec` command line they are

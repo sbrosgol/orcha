@@ -138,6 +138,16 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `execute`. Values travel beside definitions (`POST /workflow` `arguments`,
   `{"arguments"}` run body, `run_job` params), never in them (`from_json`
   rejects `arguments`). A scheduled job needs a default for every input.
+  A `sensitive` input (no non-null default) is never stored or shown:
+  `RunRecord::arguments` (memory only) carries the real values to the
+  engine, `inputs` holds `redact_inputs()` ("***"). `WorkflowEngine::execute`
+  masks the run's secrets (`mask_secrets`, ≥ 4 bytes, merged spans, also
+  JSON-escaped) out of the result after the run (steps see real values) and
+  in logs (mask before truncating); they live in `ExecutionContext::secrets()`,
+  which a nested run inherits and adds to (`EngineStepHost` keeps its own
+  copy for helper threads). Strings only; `run_job` hands the parent
+  `caller_outputs` (masked for the child's own secrets only) — user
+  decisions. Runs with sensitive inputs can never resume (Phase 4 decision).
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is

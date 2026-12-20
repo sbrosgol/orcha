@@ -180,6 +180,22 @@ start && {
     stop
   }
 }
+echo "== sensitive inputs: never stored, masked in output, errors and logs"
+start ORCHA_LOGGING_LEVEL=debug && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  sbody='{"inputs":{"token":{"type":"string","sensitive":true}},"steps":[{"command":"shell_exec","params":{"cmd":"echo using {{inputs.token}}"}},{"command":"shell_exec","params":{"cmd":"echo bad {{inputs.token}} >&2; exit 3"}}],"arguments":{"token":"Sm0keS3cret"}}'
+  sres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$sbody" "$URL/workflow")
+  check "sensitive run failed at step 2" failed "$(echo "$sres" | jq_ 'd["status"]')"
+  check "sensitive input shown as ***" '***' "$(echo "$sres" | jq_ 'd["inputs"]["token"]')"
+  check "step 1 output masked" True "$(echo "$sres" | jq_ '"using ***" in d["result"][0]["output"]["output"]')"
+  check "response never holds the secret" no "$(echo "$sres" | grep -q Sm0keS3cret && echo yes || echo no)"
+  sleep 0.3
+  check "database never holds the secret" no "$(sqlite3 "$W/orcha-jobs.db" .dump | grep -q Sm0keS3cret && echo yes || echo no)"
+  check "logs never hold the secret" no "$(cat "$W"/orcha.log* "$W/out.log" 2>/dev/null | grep -q Sm0keS3cret && echo yes || echo no)"
+  check "sensitive default refused" 400 "$(code -H 'Content-Type: application/json' -d '{"inputs":{"t":{"sensitive":true,"default":"pw"}},"steps":[]}' "$URL/workflow")"
+  stop
+}
+
 W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/secrets"
 start_in "$W" ORCHA_JOBS_SECRET_FILE=./secrets/server.key && {
   check "jobs.secret_file used" yes "$([ -s "$W/secrets/server.key" ] && echo yes || echo no)"

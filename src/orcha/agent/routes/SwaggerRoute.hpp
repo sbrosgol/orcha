@@ -372,7 +372,10 @@ namespace Orcha::Agent::Routes {
                                         {"default", type_with_desc("object",
                                             "Any JSON value of the input's type (null allowed); without "
                                             "a default the input is required")},
-                                        {"description", type_of("string")}};
+                                        {"description", type_of("string")},
+                                        {"sensitive", type_with_desc("boolean",
+                                            "The value is a secret (type string only): it is shown and stored as "
+                                            "\"***\", and masked in step output, errors and logs. No non-null default")}};
             value inputs = type_with_desc("object",
                 "Declared inputs by name ([A-Za-z_][A-Za-z0-9_]*, at most 64 characters, 100 inputs). "
                 "Steps use them as {{inputs.<name>[.field]}}; a string that is exactly one such "
@@ -662,7 +665,7 @@ namespace Orcha::Agent::Routes {
             props["error"] = type_of("string");
             value run_inputs = type_with_desc("object",
                 "The arguments the run was started with, defaults filled in; null when the workflow "
-                "declares no inputs. Stored encrypted");
+                "declares no inputs. Sensitive inputs are \"***\" (never stored). Stored encrypted");
             run_inputs["nullable"] = true;
             props["inputs"] = run_inputs;
             value run_outputs = type_with_desc("object",
@@ -670,6 +673,11 @@ namespace Orcha::Agent::Routes {
                 "Stored encrypted");
             run_outputs["nullable"] = true;
             props["outputs"] = run_outputs;
+            value unreadable = type_with_desc("array",
+                "Present only when stored fields (\"inputs\", \"outputs\") cannot be decrypted, e.g. "
+                "after the server secret changed; they read as null");
+            unreadable["items"] = type_of("string");
+            props["unreadable_fields"] = unreadable;
             value links = value::object();
             links["type"] = "object";
             links["properties"] = value{{"self", type_of("string")}, {"cancel", type_of("string")}};

@@ -174,6 +174,15 @@ namespace Orcha::Workflow {
         [[nodiscard]] Orcha::Json execute_json(
             const Orcha::Json& workflow_json) override;
 
+    private:
+        /// The run itself; execute() masks the run's secrets out of its result.
+        [[nodiscard]] WorkflowResult run_workflow(const WorkflowDefinition& definition,
+                                                  const Orcha::Json& arguments);
+        /// @p text with the current run's secrets masked (for logs).
+        [[nodiscard]] static std::string masked(std::string text);
+
+    public:
+
         /**
          * @brief Execute workflow from YAML file path.
          */

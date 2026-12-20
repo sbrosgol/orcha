@@ -50,7 +50,15 @@ namespace Orcha::Jobs {
         run.job_id = std::move(job_id);
         run.trigger = std::move(trigger);
         run.status = run_status::Queued;
-        run.inputs = std::move(inputs);
+        if (!inputs.is_null()) {
+            // Sensitive values run with the engine but are never stored or shown.
+            try {
+                run.inputs = Workflow::redact_inputs(Workflow::WorkflowDefinition::from_json(definition), inputs);
+            } catch (const std::exception&) {
+                run.inputs = Json(nullptr);   // cannot tell which are sensitive: store none
+            }
+            run.arguments = std::move(inputs);
+        }
         const bool stored = service_->store()->insert_run(run);
 
         Entry entry{run, std::move(definition), std::move(name), std::make_shared<Tracker>()};
@@ -61,6 +69,7 @@ namespace Orcha::Jobs {
                 active_.emplace(run.id, entry.tracker);
                 queue_.push_back(std::move(entry));
                 work_cv_.notify_one();
+                run.arguments = Json(nullptr);   // the queued entry keeps them; callers get none
                 return R::Ok(std::move(run));
             }
         }
