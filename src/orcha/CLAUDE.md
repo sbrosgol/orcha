@@ -148,6 +148,16 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   copy for helper threads). Strings only; `run_job` hands the parent
   `caller_outputs` (masked for the child's own secrets only) — user
   decisions. Runs with sensitive inputs can never resume (Phase 4 decision).
+- **Secrets** (`{{secrets.<name>}}`): only names listed in the definition's
+  `"secrets"` (else plain text); read at run start from
+  `EngineOptions::secrets` (`core/SecretProvider.hpp`: `secrets.directory`
+  files, then `secrets.env_prefix` env vars), missing → the run fails before
+  any step (also when one exists but is unusable: never fall through to env);
+  values join the run's secrets (masked everywhere); never in `outputs`;
+  `IStepHost::secret()` returns listed ones only. The server's own files
+  (secret, db, admin account, `orcha.yaml`) are never secrets, even via a
+  symlink, and `ORCHA_*` variables never are; callers get no paths (the log
+  does). Anyone who can submit a workflow can read every secret (documented).
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is
@@ -234,6 +244,7 @@ worker_threads,api_token,max_wait_ms}`, `logging.{file,level,console_output}`,
 `plugins.{directory,auto_reload,scan_interval_ms,denylist_path,
 upload.{enabled,public_keys,max_bytes,directory}}`,
 `admin.{enabled,auth_required,username,password,realm,credentials_file}`,
+`secrets.{directory,env_prefix}`,
 `jobs.{db_path,secret_file,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
 `workflow.{default_timeout_ms, max_concurrent_runs, max_queued_runs,
 max_parallel_steps, max_steps, max_step_output_bytes, max_run_output_bytes,

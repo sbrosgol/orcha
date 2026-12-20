@@ -382,6 +382,13 @@ namespace Orcha::Agent::Routes {
                 "placeholder becomes the value with its type");
             inputs["additionalProperties"] = input;
             props["inputs"] = inputs;
+            value secrets = type_with_desc("array",
+                "Server-side secrets the workflow uses (secrets.directory / secrets.env_prefix), "
+                "referred to as {{secrets.<name>}} in step params (not outputs). Read at run start "
+                "(a missing one fails the run before any step) and masked as \"***\" in what the run "
+                "stores, returns and logs");
+            secrets["items"] = type_of("string");
+            props["secrets"] = secrets;
             value outputs = type_with_desc("object",
                 "Output names to values that may hold placeholders ({{stepN.output...}}, "
                 "{{steps.<name>.output...}} for any step, {{inputs...}}); evaluated once after every "

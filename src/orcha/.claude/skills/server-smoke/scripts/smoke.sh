@@ -196,6 +196,33 @@ start ORCHA_LOGGING_LEVEL=debug && {
   stop
 }
 
+echo "== secrets provider: files and env, masked, missing fails before any step"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/vault"
+printf 'F1leS3cretVal\n' > "$W/vault/db"
+ln -s ../orcha-jobs.db.key "$W/vault/leak"   # the server secret, linked in
+start_in "$W" ORCHA_SECRETS_DIRECTORY=./vault ORCHA_SECRETS_ENV_PREFIX=SMOKESEC_ SMOKESEC_API_KEY=Env1S3cretVal && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  sbody='{"secrets":["db","api_key"],"steps":[{"command":"shell_exec","params":{"cmd":"echo db={{secrets.db}} key={{secrets.api_key}}"}}]}'
+  sres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$sbody" "$URL/workflow")
+  check "secrets run succeeded" success "$(echo "$sres" | jq_ 'd["status"]')"
+  check "file and env values masked" "db=*** key=***" "$(echo "$sres" | jq_ 'd["result"][0]["output"]["output"].strip()')"
+  check "response never holds a secret" no "$(echo "$sres" | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  mres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d '{"secrets":["nope"],"steps":[{"command":"shell_exec","params":{"cmd":"touch ran"}}]}' "$URL/workflow")
+  check "missing secret fails the run" failed "$(echo "$mres" | jq_ 'd["status"]')"
+  check "no step ran" no "$([ -e "$W/ran" ] && echo yes || echo no)"
+  lres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d '{"secrets":["leak"],"steps":[{"command":"shell_exec","params":{"cmd":"echo {{secrets.leak}}"}}]}' "$URL/workflow")
+  check "server secret refused as a workflow secret" "Secret 'leak' cannot be used: it is a file the server itself uses, which workflows may not read" "$(echo "$lres" | jq_ 'd["error"]')"
+  sleep 0.3
+  check "database never holds a secret" no "$(sqlite3 "$W/orcha-jobs.db" .dump | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  check "logs never hold a secret" no "$(cat "$W"/orcha.log* "$W/out.log" 2>/dev/null | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  stop
+}
+
+echo "== secrets.env_prefix overlapping ORCHA_ exits 2"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")
+(cd "$W" && ORCHA_SECRETS_ENV_PREFIX=ORCHA ORCHA_SERVER_PORT=$PORT "$BIN" >"$W/out.log" 2>&1); code=$?
+check "overlapping prefix exits 2" 2 "$code"
+
 W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/secrets"
 start_in "$W" ORCHA_JOBS_SECRET_FILE=./secrets/server.key && {
   check "jobs.secret_file used" yes "$([ -s "$W/secrets/server.key" ] && echo yes || echo no)"

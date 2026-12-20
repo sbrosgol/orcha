@@ -24,6 +24,7 @@
 #include "AbiV3Tests.hpp"
 #include "WorkflowIoTests.hpp"
 #include "SensitiveInputsTests.hpp"
+#include "SecretsTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -327,6 +328,7 @@ server:
         run_abi_v3_tests();
         run_workflow_io_tests();
         run_sensitive_inputs_tests();
+        run_secrets_tests();
 
         // Async runs
         run_run_queue_tests();

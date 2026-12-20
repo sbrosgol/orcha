@@ -312,6 +312,37 @@ namespace Orcha::Config {
                         "Runs mostly wait on child processes and network; a few dozen is usually plenty");
                 }
             }
+            if (auto v = config.get_string("secrets.directory"); v && !v->empty()) {
+                std::error_code ec;
+                if (std::filesystem::exists(*v, ec) && !std::filesystem::is_directory(*v, ec)) {
+                    result.add_error("secrets.directory", "Is not a directory",
+                                     "Name the directory holding one file per secret (e.g. /run/secrets)");
+                } else if (!std::filesystem::exists(*v, ec)) {
+                    result.add_warning("secrets.directory", "Does not exist (yet)",
+                                       "Runs that use {{secrets...}} fail until it holds the secret files");
+                }
+                // The server secret would be readable by any workflow (it is
+                // refused at run time too; this says so at start).
+                std::string key = config.get_string("jobs.secret_file").value_or("");
+                if (key.empty()) {
+                    const auto db = config.get_string("jobs.db_path").value_or("./orcha-jobs.db");
+                    if (!db.empty() && db != ":memory:") key = db + ".key";
+                }
+                if (!key.empty()) {
+                    const auto dir = std::filesystem::weakly_canonical(*v, ec);
+                    const auto parent = std::filesystem::weakly_canonical(
+                        std::filesystem::absolute(key, ec).parent_path(), ec);
+                    if (!dir.empty() && dir == parent) {
+                        result.add_error("secrets.directory", "Holds the server secret (" + key + ")",
+                                         "Keep jobs.secret_file and the job database out of secrets.directory");
+                    }
+                }
+            }
+            if (auto v = config.get_string("secrets.env_prefix"); v && !v->empty() &&
+                (v->starts_with("ORCHA_") || std::string_view("ORCHA_").starts_with(*v))) {
+                result.add_error("secrets.env_prefix", "Overlaps ORCHA_, the variables configuration reads",
+                                 "Use a prefix of its own, e.g. APP_SECRET_");
+            }
             if (auto v = config.get_string("jobs.secret_file"); v && !v->empty()) {
                 std::error_code ec;
                 if (std::filesystem::is_directory(*v, ec)) {

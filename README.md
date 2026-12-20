@@ -263,6 +263,57 @@ outputs:
   in; `null` when nothing is declared) and `outputs`. A `run_job` step's output
   carries the child's `outputs`: `{{steps.deploy.output.outputs.image}}`.
 
+### Secrets
+
+Secrets the server holds (passwords, API keys) reach workflows without
+passing through anyone's hands, which is also how scheduled jobs get them.
+Configure where they come from; both sources are off unless set:
+
+```yaml
+secrets:
+  directory: /run/secrets      # one file per secret (Docker / Kubernetes secrets)
+  env_prefix: APP_SECRET_      # db_password -> APP_SECRET_DB_PASSWORD
+```
+
+A workflow lists the secrets it uses and refers to them in step params:
+
+```yaml
+secrets: [db_password]
+steps:
+  - command: shell_exec
+    params: {cmd: "pg_dump postgres://app:{{secrets.db_password}}@db/app > dump.sql"}
+```
+
+- Names match `[A-Za-z_][A-Za-z0-9_.-]*` (a plain file name). A file's single
+  trailing newline is dropped. Files win over environment variables; a file
+  that exists but cannot be used (unreadable, over 64 KiB, not a regular
+  file) fails the run instead of falling back to the variable.
+- The server's own files are never secrets, even in or linked from the
+  directory: the server secret (`jobs.secret_file`), the job database, the
+  admin account file and `orcha.yaml`. Keep `jobs.secret_file` outside
+  `secrets.directory` (the server refuses to start otherwise). Variables
+  starting with `ORCHA_` (configuration) are never secrets, and
+  `secrets.env_prefix` may not overlap `ORCHA_`.
+- Every listed secret is read when the run starts, so a rotated value is used
+  by the next run. If one is missing or unusable the run fails before any
+  step runs, naming the secret (never a value; where it was looked for goes
+  to the server log only).
+- Values are masked as `***` in everything the run stores, returns or logs,
+  like sensitive inputs (including in a `run_job` child that is passed one).
+  `outputs` cannot refer to secrets. Plugins can read the listed secrets
+  through `IStepHost::secret(name)`, and only those.
+- Without a `secrets` key, `{{secrets...}}` is plain text, as in earlier
+  versions.
+- Masking hides exact values of 4 bytes or more. A step that transforms a
+  value (base64, reversed, split) can still reveal it, and a value pasted
+  into `shell_exec` text is shell syntax: quote it, or prefer a plugin that
+  reads `IStepHost::secret()`.
+- Anyone who can submit a workflow (`server.api_token` on `POST /workflow`,
+  or admin) or save a job can use any secret the server holds by listing it,
+  and so can read it, for example by sending it to a host of their choosing.
+  Secrets are protected from being stored and shown, not from the people who
+  run workflows. Put in `secrets.*` only what those people may use.
+
 Run arguments and outputs often hold secrets, so the run's `inputs` and
 `outputs` are **encrypted at rest** in the job database (AES-256-GCM, with a
 key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_file`), see "Plugin ABI
@@ -273,7 +324,7 @@ key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_fil
   keep the key out of database backups, or back it up separately. By default
   both live together (in Docker, on the data volume); `jobs.secret_file`
   (`ORCHA_JOBS_SECRET_FILE`) puts the key elsewhere, such as a Docker secret
-  (`/run/secrets/...`; the file must then already hold 64 hex digits, e.g.
+  (the file must then already hold 64 hex digits, e.g.
   from `openssl rand -hex 32`, since a read-only path cannot be created).
 - Values are shown in clear to whoever can read the run: admins (`/api/runs`,
   the dashboard) and API-token holders for runs submitted with
