@@ -18,6 +18,7 @@
 #include "TimeoutTests.hpp"
 #include "ShutdownTests.hpp"
 #include "ResilienceTests.hpp"
+#include "RunSemanticsTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -311,6 +312,9 @@ server:
 
         // Rollback & circuit breaking
         run_resilience_tests();
+
+        // Run semantics on failure paths
+        run_run_semantics_tests();
 
         // Async runs
         run_run_queue_tests();

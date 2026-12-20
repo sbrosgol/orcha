@@ -189,7 +189,10 @@ the server's memory.
 
 Each step can set `timeout_ms`, and a workflow can set a top-level `timeout_ms`
 for the whole run; steps without their own limit use
-`workflow.default_timeout_ms` (0 = no limit):
+`workflow.default_timeout_ms` (0 = no limit). A `timeout_ms` is an integer
+number of milliseconds, at most 31536000000 (365 days); 0 or a negative value
+means no limit, and anything else (a fraction, a string, a larger number) is
+rejected with 400:
 
 ```json
 {

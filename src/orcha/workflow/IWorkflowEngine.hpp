@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <cstdint>
 #include "../core/ICommandRegistry.hpp"
 #include "../core/ICommand.hpp"
 #include "../core/Result.hpp"
@@ -62,6 +63,34 @@ namespace Orcha::Workflow {
             return obj;
         }
     };
+
+    /// Longest accepted timeout_ms (365 days): far below where adding it to a
+    /// clock would overflow.
+    inline constexpr std::int64_t kMaxTimeoutMs = 365LL * 24 * 60 * 60 * 1000;
+
+    /**
+     * @brief Parse a workflow or step "timeout_ms": an integer number of
+     *        milliseconds; zero or negative means no limit.
+     * @throws std::invalid_argument for a non-integer or a value above
+     *         kMaxTimeoutMs (never narrowed or wrapped).
+     */
+    [[nodiscard]] inline std::int64_t parse_timeout_ms(const Json& value, const std::string& where) {
+        const auto out_of_range = [&] {
+            return std::invalid_argument("'" + where + "' must be at most " +
+                                         std::to_string(kMaxTimeoutMs) + " ms (365 days)");
+        };
+        if (!value.is_number_integer()) {
+            throw std::invalid_argument("'" + where + "' must be an integer number of milliseconds");
+        }
+        if (value.is_number_unsigned()) {
+            const auto ms = value.get<std::uint64_t>();
+            if (ms > static_cast<std::uint64_t>(kMaxTimeoutMs)) throw out_of_range();
+            return static_cast<std::int64_t>(ms);
+        }
+        const auto ms = value.get<std::int64_t>();
+        if (ms > kMaxTimeoutMs) throw out_of_range();
+        return ms;
+    }
 
     /**
      * @struct WorkflowStepResult
@@ -129,7 +158,7 @@ namespace Orcha::Workflow {
         Json params;
         bool parallel = false;
         std::optional<std::string> name;  // Optional step name for reference
-        std::optional<int> timeout_ms;    // Per-step limit; <= 0 means none
+        std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
     };
 
     /**
@@ -140,15 +169,15 @@ namespace Orcha::Workflow {
         std::string name;
         std::string description;
         std::vector<WorkflowStep> steps;
-        std::optional<int> timeout_ms;    // Whole-run limit; <= 0 means none
+        std::optional<std::int64_t> timeout_ms;  // Whole-run limit; <= 0 means none
         RollbackStrategy rollback = RollbackStrategy::None;
         bool circuit_breaker = false;     // Consult per-command circuit breakers
 
         /**
          * @brief Build from JSON.
-         * @throws std::invalid_argument for an invalid "rollback" or
-         *         "circuit_breaker" setting; nlohmann exceptions for wrongly
-         *         typed fields.
+         * @throws std::invalid_argument for an invalid "timeout_ms",
+         *         "rollback" or "circuit_breaker" setting; nlohmann exceptions
+         *         for other wrongly typed fields.
          */
         static WorkflowDefinition from_json(const Json& json) {
             WorkflowDefinition def;
@@ -160,7 +189,7 @@ namespace Orcha::Workflow {
                 def.description = json.at("description").get<std::string>();
             }
             if (json.contains("timeout_ms")) {
-                def.timeout_ms = json.at("timeout_ms").get<int>();
+                def.timeout_ms = parse_timeout_ms(json.at("timeout_ms"), "timeout_ms");
             }
             if (json.contains("rollback")) {
                 const auto& rb = json.at("rollback");
@@ -197,7 +226,8 @@ namespace Orcha::Workflow {
                         step.name = step_json.at("name").get<std::string>();
                     }
                     if (step_json.contains("timeout_ms")) {
-                        step.timeout_ms = step_json.at("timeout_ms").get<int>();
+                        step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"),
+                                                           "steps[" + std::to_string(def.steps.size()) + "].timeout_ms");
                     }
 
                     def.steps.push_back(step);
