@@ -186,7 +186,7 @@ namespace Orcha::Jobs {
                 cancelled = std::move(*queued);
                 queue_.erase(queued);
                 active_.erase(run_id);
-            } else if (auto it = active_.find(run_id); it != active_.end()) {
+            } else if (const auto it = active_.find(run_id); it != active_.end()) {
                 it->second->stop.request_stop();
                 return CancelOutcome::Cancelling;
             }
