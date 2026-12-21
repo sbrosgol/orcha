@@ -64,7 +64,7 @@ idempotency keys, HTTP-first async runs, signed plugins, limits).
 - Sensitive values: no test yet for the exception path. Run lists still carry
   (redacted) `inputs`; consider loading `GET /api/runs/{id}` on select.
 
-**Next**: Phase 2 (composite activities), starting with the semantics spec.
+**Next**: Phase 2 (composite activities). The spec is `docs/wf-phase2-composite-activities.md` (decisions settled 2026-12-21); build slice 2a first, with designer slice D1 (`docs/wf-visual-designer.md`).
 Optional track AI 1 needs only Phase 0; its provider keys can now come from
 `IStepHost::secret()` / `secrets.*`.
 
@@ -194,7 +194,10 @@ profiles in server config (recommended); the default token budget. Settled by
 the user: AI activities support Claude, OpenAI, Ollama and the major clouds;
 `sensitive` only on string inputs; `run_job` hands the parent real values
 (masking happens where each run stores or reports); sensitive runs never resume;
-`{{secrets.*}}` next after sensitive inputs. Record
+`{{secrets.*}}` next after sensitive inputs; every Phase 2 and designer decision
+in the two docs above (2026-12-21: `branches` key, block names encapsulated,
+flat `result[]` with `path`, `max_executed_activities`, `finally` after user
+cancel/deadline, strict keys on blocks, structured DOM designer). Record
 each answer in memory when the user gives it.
 
 ## How each item ships
