@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../agent/HttpBody.hpp"
+#include "../agent/routes/DashboardRoute.hpp"
 #include "../agent/routes/DefinitionRoute.hpp"
 #include "../agent/routes/JobRoute.hpp"
 #include "../jobs/RunQueue.hpp"
@@ -380,7 +381,14 @@ namespace Orcha::Tests {
         auto ok = route.handle(request("POST", path, "application/yaml",
             "steps:\n  - name: a\n    command: echo\n  - if: \"steps.a.output.echoed == 'x'\"\n    then:\n      - command: echo\n"));
         ORCHA_ASSERT_EQ(ok.status, Agent::status::OK);
-        ORCHA_ASSERT_EQ(body_of(ok), (Json{{"valid", true}, {"activities", 3}}));
+        {
+            const auto j = body_of(ok);
+            ORCHA_ASSERT_EQ(j.at("valid"), Json(true));
+            ORCHA_ASSERT_EQ(j.at("activities"), Json(3));
+            ORCHA_ASSERT_EQ(j.at("scopes").at("activities").at("steps[1].then[0]"),
+                            (Json{{"list", "steps[1].then"}, {"index", 0}, {"positions", 1}}));
+            ORCHA_ASSERT_EQ(j.at("inputs"), Json::array());
+        }
 
         // An invalid definition is a 200 naming where the problem is.
         auto bad = route.handle(request("POST", path, "application/json",
@@ -402,6 +410,109 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_EQ(route.handle(request("POST", path, "application/json", "[1]")).status, Agent::status::BadRequest);
         ORCHA_ASSERT_EQ(route.handle(request("GET", path, "application/json", "")).status, Agent::status::MethodNotAllowed);
         std::cout << "[PASS] test_definition_validate_route\n";
+    }
+
+    // The designer's completions: what each activity may refer to (§4.3), for
+    // valid and invalid definitions alike, linear in the definition.
+    inline void test_definition_scopes() {
+        using namespace yaml_tests;
+        Agent::Routes::DefinitionRoute route;
+        const auto validate = [&](const std::string& json) {
+            return route.handle(request("POST", "/api/definitions/validate", "application/json", json));
+        };
+        const auto scopes_of = [&](const std::string& json) { return Json::parse(validate(json).body); };
+        // The names an activity sees, following the links as the designer does.
+        const auto names_at = [](const Json& scopes, const std::string& where) {
+            const auto& acts = scopes.at("activities");
+            const auto& lists = scopes.at("lists");
+            Json out = Json::array();
+            const auto add = [&](const Json& n) {
+                if (n.is_string() && std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+            };
+            std::string list = acts.at(where).at("list");
+            size_t upto = acts.at(where).at("index");
+            while (true) {
+                const auto& l = lists.at(list);
+                for (size_t k = 0; k < upto; ++k) add(l.at("names")[k]);
+                if (l.contains("sees")) {
+                    for (const auto& n : lists.at(l.at("sees").get<std::string>()).at("names")) add(n);
+                }
+                if (!l.contains("parent")) break;
+                const auto& parent = acts.at(l.at("parent").get<std::string>());
+                list = parent.at("list");
+                upto = parent.at("index");
+            }
+            return out;
+        };
+        const auto j = scopes_of(R"({"inputs":{"zz":{"type":"array"},"pw":{"type":"string","sensitive":true}},"steps":[
+            {"name":"a","command":"echo"},
+            {"name":"each","foreach":"inputs.zz","steps":[
+                {"name":"b","command":"echo"},
+                {"try":[{"name":"c","command":"echo"}],"catch":{"on":["command"],"steps":[{"if":"true","then":[{"command":"echo"}]}]},"finally":[{"command":"echo"}]}]},
+            {"branches":[[{"name":"x","command":"echo"},{"command":"echo"}],{"name":"n","steps":[{"command":"echo"}]}]},
+            {"while":"steps.w.output != 1","test":"after","max_iterations":3,"steps":[{"name":"w","command":"echo"}]}]})");
+        ORCHA_ASSERT_EQ(j.at("valid"), Json(true));
+        const auto& s = j.at("scopes");
+        ORCHA_ASSERT_EQ(names_at(s, "steps[1].steps[1]"), (Json{"b", "a"}));
+        ORCHA_ASSERT_EQ(s.at("activities").at("steps[1].steps[1]"),
+                        (Json{{"list", "steps[1].steps"}, {"index", 1}, {"positions", 1}, {"loop", true}, {"loops", {"each"}}}));
+        // A loop's own expression is outside it.
+        ORCHA_ASSERT_FALSE(s.at("activities").at("steps[1]").contains("loop"));
+        // catch sees the try body (guarded by exists()) and error.*, down into nested blocks; finally sees the body without error.*.
+        ORCHA_ASSERT_EQ(names_at(s, "steps[1].steps[1].catch.steps[0]"), (Json{"c", "b", "a"}));
+        ORCHA_ASSERT_EQ(s.at("activities").at("steps[1].steps[1].catch.steps[0].then[0]").at("error"), Json(true));
+        ORCHA_ASSERT_FALSE(s.at("activities").at("steps[1].steps[1].finally[0]").contains("error"));
+        ORCHA_ASSERT_EQ(names_at(s, "steps[1].steps[1].finally[0]"), (Json{"c", "b", "a"}));
+        // Branches in both forms; a branch never sees another's names.
+        ORCHA_ASSERT_EQ(names_at(s, "steps[2].branches[0][1]"), (Json{"x", "a", "each"}));
+        ORCHA_ASSERT_EQ(names_at(s, "steps[2].branches[1].steps[0]"), (Json{"a", "each"}));
+        // A while tested after each iteration: its condition also sees the body.
+        ORCHA_ASSERT_EQ(s.at("activities").at("steps[3]").at("condition_list"), Json("steps[3].steps"));
+        ORCHA_ASSERT_EQ(s.at("activities").at("steps[3]").at("positions"), Json(3));
+        ORCHA_ASSERT_EQ(s.at("activities").at("steps[1].steps[1].try[0]").at("positions"), Json(1));
+        ORCHA_ASSERT_EQ(j.at("inputs"), (Json{{{"name", "zz"}, {"type", "array"}, {"sensitive", false}},
+                                              {{"name", "pw"}, {"type", "string"}, {"sensitive", true}}}));
+        // Invalid (an empty expression, an unknown name, a non-object item): scopes still come back.
+        const auto bad = scopes_of(R"({"steps":[{"name":"a","command":"echo"},{"if":"","then":[{"command":"echo","params":{"m":"{{steps.zz.output}}"}}]},"junk"]})");
+        ORCHA_ASSERT_EQ(bad.at("valid"), Json(false));
+        ORCHA_ASSERT_EQ(names_at(bad.at("scopes"), "steps[1].then[0]"), (Json{"a"}));
+        ORCHA_ASSERT_EQ(names_at(bad.at("scopes"), "steps[2]"), (Json{"a"}));
+        // A half-written input is a problem, never a 500.
+        const auto odd = validate(R"({"inputs":{"p":{"type":"string","sensitive":"yes"},"q":3},"steps":[]})");
+        ORCHA_ASSERT_EQ(odd.status, Agent::status::OK);
+        ORCHA_ASSERT_EQ(Json::parse(odd.body).at("inputs"), (Json{{{"name", "p"}, {"type", "string"}, {"sensitive", false}},
+                                                                  {{"name", "q"}, {"type", "any"}, {"sensitive", false}}}));
+        // Linear: 15,000 named steps (the body limit allows about that many) answer small and fast.
+        {
+            std::string big = R"({"steps":[)";
+            for (int k = 0; k < 15000; ++k) big += std::string(k ? "," : "") + R"({"name":"s)" + std::to_string(k) + R"(","command":"x"})";
+            big += "]}";
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto r = validate(big);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            ORCHA_ASSERT_EQ(r.status, Agent::status::OK);
+            // The size proves linear output; the time bound only catches the
+            // old quadratic/cubic walk (hours here), with room for sanitizers.
+            ORCHA_ASSERT(r.body.size() < 4 * 1024 * 1024);
+            ORCHA_ASSERT(ms < 60000);
+        }
+        std::cout << "[PASS] test_definition_scopes\n";
+    }
+
+    // GET /admin/designer.js: the designer script the admin page loads.
+    inline void test_designer_asset_route() {
+        Agent::Routes::DashboardRoute route;
+        ORCHA_ASSERT(route.can_handle("GET", "/admin/designer.js"));
+        ORCHA_ASSERT_FALSE(route.can_handle("POST", "/admin/designer.js"));
+        Agent::HttpRequest req;
+        req.method = "GET";
+        req.path = "/admin/designer.js";
+        const auto r = route.handle(req);
+        ORCHA_ASSERT_EQ(r.status, Agent::status::OK);
+        ORCHA_ASSERT(r.content_type.rfind("text/javascript", 0) == 0);
+        ORCHA_ASSERT(r.body.find("window.OrchaDesigner") != std::string::npos);
+        ORCHA_ASSERT(std::string(Agent::kDashboardHtml).find("<script src=\"/admin/designer.js\"></script>") != std::string::npos);
+        std::cout << "[PASS] test_designer_asset_route\n";
     }
 
     inline void test_definition_convert_route() {
@@ -521,6 +632,8 @@ namespace Orcha::Tests {
         test_yaml_media_types();
         test_definition_convert_route();
         test_definition_validate_route();
+        test_definition_scopes();
+        test_designer_asset_route();
         test_job_api_accepts_yaml_bodies();
     }
 

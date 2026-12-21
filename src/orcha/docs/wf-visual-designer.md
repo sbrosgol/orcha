@@ -1,6 +1,8 @@
 # Composing workflows visually (WF designer parity): assessment
 
-Status: **direction settled 2026-12-21** (all recommendations taken), nothing implemented. Roadmap placement:
+Status: **direction settled 2026-12-21** (all recommendations taken). D1 shipped with Phase 2a;
+**D2 shipped** (`agent/designer_embedded.hpp`, served at `GET /admin/designer.js`;
+completions come from `scopes` on `POST /api/definitions/validate`). Roadmap placement:
 nested editing is Phase 5; this note proposes starting parts earlier, next to
 Phase 2 (`wf-phase2-composite-activities.md`).
 
@@ -95,7 +97,7 @@ Recommendation: **A for editing, plus the flow chart extended as the run view**
 | Slice | With | Contents |
 |---|---|---|
 | D1 | Phase 2a | Builder shows block items as read-only nested cards and preserves them; run detail indented by `path`; flow chart collapses blocks into one node per top-level item; the validate endpoint with paths |
-| D2 | after 2c | Editing blocks: toolbox, nested drop targets, property panel per kind, expression fields with server validation and completions, `inputs`/`outputs` panel |
+| D2 | after 2c (done) | Editing blocks: toolbox, nested drop targets, property panel per kind, expression fields with server validation and completions, `inputs`/`outputs` panel |
 | D3 | Phase 5 | Live run overlay on the designer (SSE), flow chart with nested containers, keyboard/text alternative for the chart |
 | D4 | Phase 4+ | "Debugging": a run paused at a `wait` shown on its activity, signal buttons |
 
