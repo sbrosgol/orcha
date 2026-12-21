@@ -195,7 +195,12 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(syntax_error("exists('x')").find("exists() takes a path") != std::string::npos);
         ORCHA_ASSERT(syntax_error("eval('x')").find("unknown function 'eval'") != std::string::npos);
         ORCHA_ASSERT(syntax_error("loop.item == 1").find("only available inside foreach and while") != std::string::npos);
-        ORCHA_ASSERT(syntax_error("error.message").find("only available inside a catch") != std::string::npos);
+        // error.* parses (the definition check allows it only in a catch).
+        ORCHA_ASSERT_EQ(syntax_error("error.message == 'x'"), std::string("<parsed>"));
+        ORCHA_ASSERT(syntax_error("error.code").find("'error' has message, failure and path") != std::string::npos);
+        // exists() may name a step without ".output" (ran and succeeded).
+        ORCHA_ASSERT_EQ(syntax_error("exists(steps.vm) && exists(step1)"), std::string("<parsed>"));
+        ORCHA_ASSERT(syntax_error("len(steps.vm) > 0").find("expected '.output'") != std::string::npos);
         ORCHA_ASSERT(syntax_error("'open").find("unterminated string") != std::string::npos);
         ORCHA_ASSERT(syntax_error("1 +").find("at position") != std::string::npos);
         // A multi-byte character is quoted whole, never split.
@@ -245,8 +250,9 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(rejected_with(wf({{"sequence", Json::array()}, {"retry", {{"max_attempts", 2}}}}),
                                    "retry applies to command steps only"));
         ORCHA_ASSERT(rejected_with(wf({{"sequence", Json::array()}, {"parallel", true}}), "not supported yet"));
-        ORCHA_ASSERT(rejected_with(wf({{"sequence", Json::array()}, {"timeout_ms", 10}}), "not supported yet"));
-        ORCHA_ASSERT(rejected_with(wf({{"try", Json::array()}}), "'try' blocks are not supported yet"));
+        ORCHA_ASSERT_EQ(parse_error(wf({{"sequence", Json::array()}, {"timeout_ms", 10}})), std::string("<accepted>"));
+        ORCHA_ASSERT(rejected_with(wf({{"fail", "x"}, {"timeout_ms", 10}}), "does not apply to a fail block"));
+        ORCHA_ASSERT(rejected_with(wf({{"while", "true"}}), "'while' blocks are not supported yet"));
         ORCHA_ASSERT(rejected_with(wf({{"if", "true"}}), "needs a 'then' list"));
         ORCHA_ASSERT(rejected_with(wf({{"if", 1}, {"then", Json::array()}}), "must be an expression"));
         ORCHA_ASSERT(rejected_with(wf({{"if", "1 ==="}, {"then", Json::array()}}), "steps[0].if' is not a valid expression"));

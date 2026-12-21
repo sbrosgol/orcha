@@ -58,6 +58,7 @@ namespace Orcha::Workflow {
             std::vector<std::string> names;  ///< from {{steps.<name>.output...}}
             std::vector<std::string> inputs; ///< from {{inputs.<name>...}}
             std::vector<std::string> secrets; ///< from {{secrets.<name>}}
+            bool error = false;               ///< {{error.*}} (catch blocks only)
         };
 
         /// Where step placeholders find their results: by 1-based position
@@ -65,6 +66,8 @@ namespace Orcha::Workflow {
         struct Lookup {
             std::function<const WorkflowStepResult*(size_t)> by_position;
             std::function<const WorkflowStepResult*(const std::string&)> by_name;
+            /// {{error.message|failure|path}} inside a catch; nullptr elsewhere.
+            const Orcha::Json* error = nullptr;
         };
 
         /**
@@ -147,6 +150,9 @@ namespace Orcha::Workflow {
         /// All step outputs of a run together (what run history stores); the
         /// step that would exceed it fails (output dropped).
         std::size_t max_run_output_bytes = 16 * 1024 * 1024;
+        /// Once a run is stopping, every `finally` that runs shares this one
+        /// window, counted from the first (workflow.cleanup_timeout_ms).
+        std::chrono::milliseconds cleanup_timeout{30000};
         /// Secret behind step idempotency keys (load_or_create_idempotency_secret);
         /// empty: a random one for this process.
         std::string idempotency_secret;
@@ -233,6 +239,7 @@ namespace Orcha::Workflow {
             const Orcha::Json* params;   ///< the resolved parameters it ran with
             std::string key_id;          ///< see step_key()
             std::string label;           ///< "Step 3", "Activity 2.then.0" (logs)
+            bool handler = false;        ///< in catch/finally: not rolled back
         };
         /// Rolls back @p completion_order (oldest first) in reverse.
         void roll_back(const WorkflowDefinition& definition,

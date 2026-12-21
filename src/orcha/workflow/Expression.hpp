@@ -33,6 +33,7 @@ namespace Orcha::Workflow {
         std::vector<std::string> names;    ///< steps.<name>.output
         std::vector<std::string> inputs;   ///< inputs.<name>
         std::vector<std::string> secrets;  ///< secrets.<name> (never allowed)
+        bool error = false;                ///< error.message|failure|path (catch only)
     };
 
     /// Values an expression is evaluated against.
@@ -45,6 +46,8 @@ namespace Orcha::Workflow {
         [[nodiscard]] virtual const Json* step_output(size_t position, std::string& why) const = 0;
         /// The run's bound inputs (an object), or nullptr if none are declared.
         [[nodiscard]] virtual const Json* inputs() const = 0;
+        /// In a catch: {"message", "failure", "path"} of the failure caught.
+        [[nodiscard]] virtual const Json* error() const { return nullptr; }
     };
 
     class Expression {

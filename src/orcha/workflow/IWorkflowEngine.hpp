@@ -135,11 +135,13 @@ namespace Orcha::Workflow {
         /// Where the activity is in the definition ("2.then.0"); set on every
         /// entry of a definition that has blocks, empty (not serialized) otherwise.
         std::string path;
-        /// Block kind ("sequence", "if", "switch", "fail"); empty for a command.
+        /// Block kind ("sequence", "if", "switch", "try", "fail"); empty for a command.
         std::string kind;
         /// if/switch: the branch taken ("then", "else", a case index, "default",
         /// or null when an if without else did not run anything).
         std::optional<Json> branch;
+        /// try: the body failed and catch handled it (the block succeeded).
+        bool caught = false;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
@@ -157,6 +159,9 @@ namespace Orcha::Workflow {
             }
             if (branch) {
                 obj["branch"] = *branch;
+            }
+            if (caught) {
+                obj["caught"] = true;
             }
             if (!command_name.empty()) {
                 obj["command"] = command_name;
@@ -243,7 +248,8 @@ namespace Orcha::Workflow {
         Sequence,   ///< "sequence": run a list
         If,         ///< "if" / "then" / "else"
         Switch,     ///< "switch" / "cases" / "default"
-        Fail        ///< "fail": fail with a message
+        Fail,       ///< "fail": fail with a message
+        Try         ///< "try" / "catch" / "finally"
     };
 
     struct SwitchCase;
@@ -253,7 +259,7 @@ namespace Orcha::Workflow {
         Json params;
         bool parallel = false;
         std::optional<std::string> name;  // Optional step name for reference
-        std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
+        std::optional<std::int64_t> timeout_ms;  // Per-step (or per-block) limit; <= 0 means none
         std::optional<RetryPolicy> retry;        // Per attempt: timeout_ms applies to each
 
         // Composite activities (Phase 2). Only an item without "command" is
@@ -261,7 +267,7 @@ namespace Orcha::Workflow {
         ActivityKind kind = ActivityKind::Command;
         /// if / switch: the condition or value (parsed once, at from_json).
         std::shared_ptr<const Expression> condition;
-        /// sequence: its list; if: "then".
+        /// sequence: its list; if: "then"; try: "try".
         std::vector<WorkflowStep> body;
         /// if: "else" (has_else tells an absent else from an empty one).
         std::vector<WorkflowStep> else_body;
@@ -271,6 +277,14 @@ namespace Orcha::Workflow {
         std::optional<std::vector<WorkflowStep>> default_body;
         /// fail: the message (a string; placeholders are resolved as text).
         Json fail_message;
+        /// try: "catch" (absent: failures are not caught) and the kinds it
+        /// catches ("on"; empty: every catchable failure), "finally", and
+        /// finally's own time budget.
+        std::optional<std::vector<WorkflowStep>> catch_body;
+        std::vector<StepFailure> catch_on;
+        bool catch_as_object = false;   ///< written {"on", "steps"}: its list is at catch.steps
+        std::optional<std::vector<WorkflowStep>> finally_body;
+        std::optional<std::int64_t> finally_timeout_ms;
 
         [[nodiscard]] bool is_block() const { return kind != ActivityKind::Command; }
     };
@@ -284,6 +298,14 @@ namespace Orcha::Workflow {
 
     /// The block kind's name in results and messages ("if"); "" for a command.
     [[nodiscard]] const char* activity_kind_name(ActivityKind kind);
+
+    /// The name of a failure kind as written in catch "on" and {{error.failure}}
+    /// ("command", "validation", "not_found", "timeout", "cancelled",
+    /// "circuit_open", "limit"; "" for None).
+    [[nodiscard]] const char* failure_kind_name(StepFailure failure);
+
+    /// Longest finally_timeout_ms (5 minutes).
+    constexpr std::int64_t kMaxFinallyTimeoutMs = 300000;
 
     /// Most "when" values one switch may list, all cases together.
     constexpr size_t kMaxSwitchValues = 256;

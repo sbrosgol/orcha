@@ -141,6 +141,8 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     engine_options.max_steps = limit("workflow.max_steps", 500);
     engine_options.max_step_output_bytes = limit("workflow.max_step_output_bytes", 1024 * 1024);
     engine_options.max_run_output_bytes = limit("workflow.max_run_output_bytes", 16 * 1024 * 1024);
+    // One window for every `finally` that runs once a run is stopping.
+    engine_options.cleanup_timeout = std::chrono::milliseconds(limit("workflow.cleanup_timeout_ms", 30000));
     // Step idempotency keys stay the same across restarts for a stored run:
     // their secret lives beside the job database (unless that is in memory).
     // CLI runs are never resumed (random run ids), so they create no file.

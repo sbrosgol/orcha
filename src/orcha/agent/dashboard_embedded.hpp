@@ -1977,11 +1977,14 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       // With blocks every entry has a path ("2.then.0"): top-level entries keep
       // their step number (and the flow chart's card ids), nested ones indent.
       const withPaths = steps.some(x=>x && typeof x.path==='string');
+      // Paths of try blocks whose catch handled the failure ("2" → "2.try.").
+      const caughtTry = withPaths ? steps.filter(x=>x && x.caught===true && typeof x.path==='string').map(x=>x.path+'.try.') : [];
+      const handled = s => typeof s.path==='string' && caughtTry.some(pre=>s.path.startsWith(pre));
       el.innerHTML=head+runErr+rbAlert+io+steps.map((s,idx)=>{
         const path = withPaths && typeof s.path==='string' ? s.path : null;
         const nested = path!==null && path.includes('.');
         const i = path===null ? idx : (Number.isInteger(s.step) ? s.step : idx);
-        const depth = nested ? (path.match(/\.(then|else|sequence|default|steps)\./g)||[]).length : 0;
+        const depth = nested ? (path.match(/\.(then|else|sequence|default|steps|try|catch|finally)\./g)||[]).length : 0;
         const cardId = nested ? 'out-path-'+path : 'out-step-'+i;
         const idxLabel = nested ? displayPath(path) : String(i+1);
         const idxTitle = nested ? ` title="Activity ${esc(path)} (as in server messages)"` : '';
@@ -2000,7 +2003,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         }
         // Cancelled (by the user, or because another step failed) is an outcome, not the step's own error.
         const cancelled = outcome==='cancelled';
-        const ok=!!s.success, open = (!cancelled && (!ok || steps.length<=3)) || (rb && s.rollback.status==='failed');
+        const wasCaught = !s.success && handled(s);   // failed inside a try whose catch handled it
+        const ok=!!s.success, open = (!cancelled && !wasCaught && (!ok || steps.length<=3)) || (rb && s.rollback.status==='failed');
         // A block (not fail): its outcome and the branch it took; its output
         // is that of its last activity, shown on that entry.
         if(s.kind && s.kind!=='fail'){
@@ -2008,7 +2012,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           const bbody = (!ok && s.error_message) ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '';
           return `<details class="outcard${nestCls}" id="${esc(cardId)}"${!ok&&!cancelled?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
             <strong title="${esc(s.name||s.kind)}">${esc(s.name||s.kind)}</strong>${s.name?`<span class="mono muted">${esc(s.kind)}</span>`:''}
-            <span class="sbadges">${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
+            <span class="sbadges">${s.caught===true?'<span class="badge plain" title="The try body failed and catch handled it">caught</span>':''}${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
         }
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
@@ -2021,7 +2025,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         const attemptsLine = failedAttempts.length ? `<div class="note"><span>Earlier attempts:</span><ul class="attempts">${failedAttempts.map(a=>
             `<li>#${esc(String(a.attempt))} ${a.failure==='timeout'?'timed out':'failed'}${Number.isFinite(a.duration_ms)?` after ${esc(fmtMs(a.duration_ms))}`:''}${a.error?`: ${esc(a.error)}`:''}${Number.isFinite(a.delay_ms)&&a.delay_ms>0?` · retried after ${esc(fmtMs(a.delay_ms))}`:''}</li>`).join('')}</ul></div>` : '';
         const outLabel = attempts && (out || ok) ? `<div class="note">Output of attempt ${esc(String(attempts))}</div>` : '';
-        const body=(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+attemptsLine+rbLine+outLabel+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
+        const body=(wasCaught ? '<div class="note">Caught by catch: the block went on.</div>' : '')+(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+attemptsLine+rbLine+outLabel+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
         return `<details class="outcard${nestCls}" id="${esc(cardId)}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
           <strong title="${esc(s.name||s.command||s.kind||'step')}">${esc(s.name||s.command||s.kind||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||s.kind||'')}</span>`:''}
           <span class="sbadges">${attemptsBadge}${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
@@ -2460,6 +2464,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     const isBlockItem = s => !!s && typeof s==='object' && !Array.isArray(s) && !('command' in s) && BLOCK_KEYS.some(k=>k in s);
     const blockKind = s => BLOCK_KEYS.find(k=>k in s) || '';
     const listLen = l => Array.isArray(l) ? l.length : 0;
+    // try's catch: a list, or {on: [...], steps: [...]}.
+    const catchList = c => Array.isArray(c) ? c : (c && typeof c==='object' && Array.isArray(c.steps)) ? c.steps : undefined;
     const plural = (n, one, many) => `${n} ${n===1?one:(many||one+'s')}`;
     // One line per activity, nested lists indented (read-only).
     function blockTree(list, depth){
@@ -2475,6 +2481,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(k==='if') return `<span class="bk">if</span> <code>${esc(String(b.if))}</code>${nm}`;
       if(k==='switch') return `<span class="bk">switch</span> <code>${esc(String(b.switch))}</code>${nm}`;
       if(k==='fail') return `<span class="bk">fail</span> <span class="lbl">${esc(String(b.fail))}</span>`;
+      if(k==='try') return noName ? '' : `<span class="bk">try</span>${nm}`;
       return `<span class="bk">${esc(k)}</span>${nm}`;
     }
     function blockChildren(b, depth){
@@ -2482,6 +2489,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(k==='sequence') return blockTree(b.sequence, depth);
       if(k==='if') return '<ul class="btree">'+part('then', b.then)+(b.else!==undefined?part('else', b.else):'')+'</ul>';
       if(k==='switch') return '<ul class="btree">'+(Array.isArray(b.cases)?b.cases:[]).map(c=>part('when '+JSON.stringify(c&&c.when), c&&c.steps)).join('')+(b.default!==undefined?part('default', b.default):'')+'</ul>';
+      if(k==='try'){
+        const on = b.catch && !Array.isArray(b.catch) && Array.isArray(b.catch.on) ? ' on '+b.catch.on.join(', ') : '';
+        return '<ul class="btree">'+part('try', b.try)+(b.catch!==undefined?part('catch'+on, catchList(b.catch)):'')+(b.finally!==undefined?part('finally', b.finally):'')+'</ul>';
+      }
       return '';
     }
     // Every if / switch expression in a block's subtree.
@@ -2491,7 +2502,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(!isBlockItem(b)) return out;
       if(typeof b.if==='string') out.push(b.if);
       if(typeof b.switch==='string') out.push(b.switch);
-      ['then','else','sequence','default'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      ['then','else','sequence','default','try','finally'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      out.push(...blockConditions(catchList(b.catch), depth+1));
       if(Array.isArray(b.cases)) b.cases.forEach(c=>out.push(...blockConditions(c && c.steps, depth+1)));
       return out;
     }
@@ -2499,11 +2511,14 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const b=s.raw, k=blockKind(b);
       const count = k==='if' ? plural(listLen(b.then)+listLen(b.else),'activity','activities')
                   : k==='switch' ? plural(listLen(b.cases),'case')+(b.default!==undefined?' + default':'')
-                  : k==='sequence' ? plural(listLen(b.sequence),'activity','activities') : '';
+                  : k==='sequence' ? plural(listLen(b.sequence),'activity','activities')
+                  : k==='try' ? plural(listLen(b.try)+listLen(catchList(b.catch))+listLen(b.finally),'activity','activities') : '';
       return `<div class="step-card block" data-step="${i}">
         <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(k)}</span>
           ${b.name?`<span class="muted" style="font-size:12px">${esc(b.name)}</span>`:''}
           ${count?`<span class="tag">${esc(count)}</span>`:''}
+          ${Number(b.timeout_ms)>0?`<span class="tag" title="Block time limit (edit in JSON/YAML)">${icon('clock')}${esc(fmtMs(b.timeout_ms))}</span>`:''}
+          ${Number(b.finally_timeout_ms)>0?`<span class="tag" title="Time limit for finally (edit in JSON/YAML)">${icon('clock')}finally ${esc(fmtMs(b.finally_timeout_ms))}</span>`:''}
           <span class="badge plain" title="Blocks are edited in the JSON or YAML tab; the visual builder keeps them as they are">edit in JSON/YAML</span>
           <span class="sp"></span>
           <button type="button" class="btn ghost sm icon" data-act="up" data-i="${i}" ${i===0?'disabled':''} title="Move up" aria-label="Move block ${i+1} up">${icon('up')}</button>
@@ -2602,7 +2617,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     function countActivities(b){
       if(!b || typeof b!=='object') return 0;
       const list = l => Array.isArray(l) ? l.reduce((n,x)=>n+1+(isBlockItem(x)?countActivities(x):0),0) : 0;
-      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default);
+      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default)+list(b.try)+list(catchList(b.catch))+list(b.finally);
       if(Array.isArray(b.cases)) b.cases.forEach(c=>{ n+=list(c && c.steps); });
       return n;
     }

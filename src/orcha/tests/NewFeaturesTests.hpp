@@ -26,6 +26,7 @@
 #include "SensitiveInputsTests.hpp"
 #include "SecretsTests.hpp"
 #include "CompositeTests.hpp"
+#include "TryTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -331,6 +332,7 @@ server:
         run_sensitive_inputs_tests();
         run_secrets_tests();
         run_composite_tests();
+        run_try_tests();
 
         // Async runs
         run_run_queue_tests();

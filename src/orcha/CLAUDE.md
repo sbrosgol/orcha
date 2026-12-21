@@ -214,6 +214,17 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   `path` only when the definition has blocks; a flat definition's result,
   messages and idempotency keys (`index + 1`; nested: the path) are unchanged.
   Run success = the top-level list's. `max_steps` counts all activities.
+  Slice 2b: each `ListRun` is a cancellation scope chained to its parent's
+  (`open_list`; a `finally` is always `detached`: only shutdown stops it).
+  Deadlines come from `limits_of(list)`, evaluated when needed (a finally
+  skips its try's own timeout and switches to a cleanup window once its
+  block's list stops: the run-wide one if the run is stopping). A failure calls `fail_up`: it stops its list and each enclosing one up
+  to a try body whose catch takes it (`catchable`: own failures only; a
+  timeout under a block's deadline becomes that block's own once it reaches
+  it; never the run deadline, run budget or a cancel). Nothing is caught in a
+  scope stopped earlier. Never call `cancel_message`/`fail_up` holding
+  `results_mutex`. catch/finally steps are not rolled back; all `finally`s
+  after a stop share `workflow.cleanup_timeout_ms`.
 - **Per-workflow settings**: `timeout_ms`, `"rollback": none|reverse|best_effort`,
   `"circuit_breaker": true`; per step `timeout_ms`, `parallel`, `name`,
   `retry` (own failures only — `Command` or the step's own timeout; never a

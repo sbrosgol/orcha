@@ -365,7 +365,8 @@ namespace Orcha::Config {
 
             // Per-run resource limits (each run, nested run_job runs included).
             for (const char* key : {"workflow.max_parallel_steps", "workflow.max_steps",
-                                    "workflow.max_step_output_bytes", "workflow.max_run_output_bytes"}) {
+                                    "workflow.max_step_output_bytes", "workflow.max_run_output_bytes",
+                                    "workflow.cleanup_timeout_ms"}) {
                 if (auto v = config.get_int(key); v && *v < 1) {
                     result.add_error(key, "Must be at least 1", "Raise it instead of disabling the limit");
                 }

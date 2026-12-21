@@ -304,7 +304,8 @@ namespace Orcha::Agent::Routes {
                 "stops and steps still running beside it are cancelled");
             props["timeout_ms"] = type_with_desc("integer",
                 "Step time limit in ms (default: workflow.default_timeout_ms); "
-                "the step fails as timed out when exceeded");
+                "the step fails as timed out when exceeded. On a block: a limit for everything in it; the block "
+                "then fails as timed out (catchable by an enclosing try)");
             value retry = value::object();
             retry["type"] = "object";
             retry["additionalProperties"] = false;
@@ -366,10 +367,34 @@ namespace Orcha::Agent::Routes {
             props["default"] = list("switch: activities run when no case matches (optional; [] for none)");
             props["sequence"] = list("Block: activities run in order");
             props["fail"] = type_with_desc("string", "Block: fail with this message (placeholders allowed)");
+            props["try"] = list("Block: activities whose catchable failures 'catch' handles; 'finally' runs after them in any case");
+            value catch_prop = type_with_desc("object",
+                "try: activities run when the body fails with a catchable failure (a list, or {on, steps} to catch "
+                "only some kinds); {{error.message}}, {{error.failure}} and {{error.path}} describe it. If catch "
+                "succeeds, the block succeeds");
+            catch_prop.erase("type");
+            value catch_on = type_with_desc("array", "Failure kinds caught (default: all catchable ones)");
+            catch_on["items"] = value::object({{"type", "string"},
+                {"enum", value::array({"command", "validation", "not_found", "circuit_open", "timeout", "limit"})}});
+            catch_on["minItems"] = 1;
+            catch_on["uniqueItems"] = true;
+            value catch_object = type_of("object");
+            catch_object["additionalProperties"] = false;
+            catch_object["required"] = value::array({"steps"});
+            catch_object["properties"] = value::object({{"on", catch_on}, {"steps", list("Activities run when it catches")}});
+            catch_prop["oneOf"] = value::array({list("Activities run on any catchable failure"), catch_object});
+            props["catch"] = catch_prop;
+            props["finally"] = list("try: activities run after the body (and catch) on success, failure or a stop "
+                                    "(only a shutdown stops them; not under the try's own timeout_ms); after a stop they share "
+                                    "workflow.cleanup_timeout_ms");
+            value finally_timeout = type_with_desc("integer", "try: time limit for finally, in ms");
+            finally_timeout["minimum"] = 1;
+            finally_timeout["maximum"] = 300000;
+            props["finally_timeout_ms"] = finally_timeout;
             props["description"] = type_with_desc("string", "Free text (blocks)");
             s["description"] = "A command step (has 'command'), or a block: an item without 'command' with exactly "
-                               "one of if, switch, sequence, fail. Blocks refuse unknown keys and do not take "
-                               "timeout_ms, parallel or retry yet.";
+                               "one of if, switch, sequence, try, fail. Blocks refuse unknown keys; they take "
+                               "timeout_ms (not fail), but not parallel or retry yet.";
             s["properties"] = props;
             return s;
         }
@@ -452,7 +477,8 @@ namespace Orcha::Agent::Routes {
             props["path"] = type_with_desc("string",
                 "Where the activity is (\"2\", \"2.then.0\", \"3.cases.1.steps.0\"); on every entry of a workflow "
                 "with blocks. Entries are depth first, a block before its contents");
-            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence or fail (no output)");
+            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence, try or fail (no output)");
+            props["caught"] = type_with_desc("boolean", "try entries: the body failed and catch handled it");
             props["branch"] = type_with_desc("string",
                 "if/switch entries: the branch taken (then, else, a case index, default; null: an if without "
                 "else ran nothing)");

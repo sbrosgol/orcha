@@ -356,6 +356,7 @@ Each run also has a resource budget (a nested `run_job` gets its own):
 |---|---|---|
 | `workflow.max_parallel_steps` | 8 | further `parallel: true` steps wait for a free slot |
 | `workflow.max_steps` | 500 | activities in the definition (blocks and their contents included); more and the run fails before any step runs |
+| `workflow.cleanup_timeout_ms` | 30000 | once a run is stopping, every `try`/`finally` that runs shares this window; a step still running when it passes times out |
 | `workflow.max_step_output_bytes` | 1 MiB | the step fails and its output is dropped |
 | `workflow.max_run_output_bytes` | 16 MiB | the step that would exceed it fails, output dropped |
 
@@ -366,10 +367,10 @@ rest is discarded and the result says `"output_truncated": true`), and
 `http_request` refuses response bodies over 16 MiB, so one step can't exhaust
 the server's memory.
 
-### Blocks: if, switch, sequence, fail
+### Blocks: if, switch, sequence, try, fail
 
 A step list can hold **blocks** as well as command steps (Workflow Foundation's
-If, Switch, Sequence and Throw). An item with `command` is always a command
+If, Switch, Sequence, TryCatch and Throw). An item with `command` is always a command
 step; an item without one is a block, with exactly one of these keys:
 
 | Block | Keys | Runs |
@@ -377,7 +378,12 @@ step; an item without one is a block, with exactly one of these keys:
 | `if` | `if` (condition), `then`, `else` (optional) | `then` when the condition is true, else `else` (nothing if absent) |
 | `switch` | `switch` (value), `cases: [{when, steps}]`, `default` (optional) | the first case whose `when` equals the value (`when` may list several values); else `default`. **No match and no `default` fails the block**: write `default: []` for "nothing to do" |
 | `sequence` | `sequence` | its list (to group steps) |
+| `try` | `try`, `catch` and/or `finally`, `finally_timeout_ms` (optional) | `try`; on a catchable failure, `catch`; then `finally` in any case (below) |
 | `fail` | `fail` (message, placeholders allowed) | fails with that message |
+
+Every block but `fail` also takes `timeout_ms`: a limit for everything in it.
+When it passes, the block fails as timed out (`Block 'name' timed out after N
+ms`), which a `try` around the block can catch.
 
 ```yaml
 steps:
@@ -422,17 +428,63 @@ branch, or to the block a step is part of, is refused when the definition is
 saved.
 
 **Results**: with blocks, every `result` entry has a `path` (`"2"`,
-`"2.then.0"`, `"3.cases.1.steps.0"`, `"4.sequence.0"`), listed depth first with
-a block before its contents. Block entries have `kind`, `branch` (`"then"`,
-`"else"`, a case index, `"default"`, or `null` when an `if` without `else` ran
-nothing) and no `output`. Untaken branches are not listed. A failure inside a
-block fails the block and the run as any failure does (`Cancelled: activity
-2.then.0 failed`, `Not run: activity 2.then.0 failed`); `rollback` undoes
-completed command steps inside blocks too. A workflow without blocks produces
+`"2.then.0"`, `"3.cases.1.steps.0"`, `"4.sequence.0"`, `"5.try.0"`,
+`"5.catch.0"`, `"5.finally.0"`), listed depth first with a block before its
+contents. Block entries have `kind`, `branch` (`"then"`, `"else"`, a case
+index, `"default"`, or `null` when an `if` without `else` ran nothing),
+`caught` (`try`) and no `output`. Untaken branches are not listed. Unless a
+`try` catches it, a failure inside a block fails the block and the run as any
+failure does (`Cancelled: activity 2.then.0 failed`, `Not run: activity
+2.then.0 failed`); `rollback` undoes completed command steps inside blocks too. A workflow without blocks produces
 the same `result` as before. `parallel: true` steps inside a block finish
-before the block does. `try`/`catch`/`finally`, `branches`, `foreach` and
-`while` are planned (docs/wf-phase2-composite-activities.md); block-level
-`timeout_ms`, `parallel` and `retry` are not supported yet (`400`).
+before the block does. `branches`, `foreach` and `while` are planned
+(docs/wf-phase2-composite-activities.md); `parallel` and `retry` on blocks are
+not supported yet (`400`).
+
+**try / catch / finally**:
+
+```yaml
+steps:
+  - try:
+      - name: vm
+        command: create_vm
+      - command: deploy
+        params: {host: "{{steps.vm.output.host}}"}
+    catch:                      # or {on: [command, timeout], steps: [...]}
+      - command: slack
+        params: {text: "deploy failed at {{error.path}}: {{error.message}}"}
+      - fail: "{{error.message}}"   # rethrow: the run still fails
+    finally:
+      - if: "exists(steps.vm)"      # the try body's steps may not have run
+        then:
+          - command: delete_vm
+            params: {id: "{{steps.vm.output.id}}"}
+```
+
+- A failure inside `try` stops the rest of the `try` (steps running beside it
+  are cancelled) and runs `catch`, with `{{error.message}}`, `{{error.failure}}`
+  (`command`, `validation`, `not_found`, `circuit_open`, `timeout`, `limit`)
+  and `{{error.path}}` (where it failed; `error.*` also works in conditions).
+  If `catch` succeeds, the block succeeds (entry `"caught": true`; its output
+  is the catch's) and the run goes on. `catch: {on: [...], steps: [...]}`
+  catches only those kinds. Without a matching `catch` the failure goes up as
+  usual.
+- **Not caught**: a cancel, a stop from outside the `try` (another step failed,
+  the user cancelled), the run's (or calling step's) deadline, a block deadline
+  set outside the `try`, and the run-wide output budget. These end the run.
+- `finally` runs after `try` and `catch` whatever happened, and only a server
+  shutdown stops it (shutdown skips it, as it skips rollback). If it fails,
+  the block fails with its failure (`... (after: <earlier failure>)`). A
+  `try`'s own `timeout_ms` covers `try` and `catch`, not `finally`
+  (`finally_timeout_ms` limits that). After a user cancel, the run deadline
+  or another step's failure, every `finally` of the run shares one cleanup
+  window from the stop (`workflow.cleanup_timeout_ms`, default 30000).
+- `catch` and `finally` see the names of the `try` body's own steps. Such a
+  step may have failed or not run: guard it with `exists(steps.name)`; using
+  the output of one that did not succeed fails the activity.
+- Run-level `rollback` does not undo steps in `catch` or `finally` (they are
+  the workflow's own error handling; `rollback.status: "skipped"`), and undoes
+  the rest, the `try` body included.
 
 ## Timeouts and Cancellation
 

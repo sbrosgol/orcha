@@ -17,7 +17,7 @@ namespace Orcha::Workflow {
 
     struct Expression::Node {
         enum class Kind { Literal, Path, Not, And, Or, Compare, Call };
-        enum class Root { Inputs, StepName, StepPosition, Secret };
+        enum class Root { Inputs, StepName, StepPosition, Secret, Error };
         struct Segment {
             bool is_index = false;
             std::string key;
@@ -285,13 +285,17 @@ namespace Orcha::Workflow {
                 }
             }
 
-            void expect_output(const std::string& what) {
+            /// ".output" after a step root; in exists(), may be left out
+            /// (exists(steps.vm): the step ran and succeeded).
+            void expect_output(const std::string& what, bool bare_ok) {
+                if (bare_ok && (pos_ >= text_.size() || text_[pos_] != '.')) return;
                 if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.output' after '" + what + "'");
                 ++pos_;
                 if (ident() != "output") fail("expected '.output' after '" + what + "'");
             }
 
             std::unique_ptr<Node> path(const std::string& root) {
+                const bool bare_ok = std::exchange(bare_step_ok_, false);
                 auto n = std::make_unique<Node>();
                 n->kind = Node::Kind::Path;
                 if (root == "inputs") {
@@ -308,7 +312,7 @@ namespace Orcha::Workflow {
                     n->root_name = ident();
                     n->display = "steps." + n->root_name;
                     n->base = n->display + ".output";
-                    expect_output(n->display);
+                    expect_output(n->display, bare_ok);
                     refs_.names.push_back(n->root_name);
                 } else if (root.size() > 4 && root.starts_with("step") &&
                            std::all_of(root.begin() + 4, root.end(), digit)) {
@@ -318,7 +322,7 @@ namespace Orcha::Workflow {
                     n->position = ec == std::errc{} ? value : std::numeric_limits<std::size_t>::max();
                     n->display = root;
                     n->base = root + ".output";
-                    expect_output(root);
+                    expect_output(root, bare_ok);
                     refs_.positions.push_back(n->position);
                 } else if (root == "secrets") {
                     if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.<name>' after 'secrets'");
@@ -330,7 +334,16 @@ namespace Orcha::Workflow {
                 } else if (root == "loop" || root == "loops") {
                     fail("'" + root + "' is only available inside foreach and while blocks");
                 } else if (root == "error") {
-                    fail("'error' is only available inside a catch block");
+                    // Allowed in a catch; the definition check refuses it elsewhere.
+                    if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.message', '.failure' or '.path' after 'error'");
+                    ++pos_;
+                    n->root = Node::Root::Error;
+                    n->root_name = ident();
+                    if (n->root_name != "message" && n->root_name != "failure" && n->root_name != "path") {
+                        fail("'error' has message, failure and path, not '" + n->root_name + "'");
+                    }
+                    n->display = "error." + n->root_name;
+                    refs_.error = true;
                 } else {
                     fail("unknown name '" + root + "' (expected inputs, steps.<name>.output, step<N>.output, "
                          "a literal or a function)");
@@ -351,6 +364,7 @@ namespace Orcha::Workflow {
                 expect('(');
                 enter();
                 skip_ws();
+                bare_step_ok_ = name == "exists";
                 if (pos_ < text_.size() && text_[pos_] == ')') {
                     ++pos_;
                 } else {
@@ -363,6 +377,7 @@ namespace Orcha::Workflow {
                     fail(name + "() takes " + std::to_string(spec->arity) +
                          (spec->arity == 1 ? " argument" : " arguments"));
                 }
+                bare_step_ok_ = false;
                 if (name == "exists" && n->args[0]->kind != Node::Kind::Path) {
                     fail("exists() takes a path (inputs..., steps.<name>.output...)");
                 }
@@ -403,6 +418,9 @@ namespace Orcha::Workflow {
             ExpressionRefs& refs_;
             std::size_t pos_ = 0;
             int depth_ = 0;
+            /// The next path is exists()'s argument: a bare steps.<name> /
+            /// step<N> (no ".output") is allowed there.
+            bool bare_step_ok_ = false;
         };
 
         // -------------------------------------------------------------------
@@ -456,6 +474,13 @@ namespace Orcha::Workflow {
                                                                      : env.step_output(n.position, why);
                     if (!out) throw ExpressionError(n.display + " " + (why.empty() ? "cannot be read" : why));
                     return navigate(n, *out);
+                }
+                case Node::Root::Error: {
+                    const Json* error = env.error();
+                    if (!error || !error->is_object() || !error->contains(n.root_name)) {
+                        throw ExpressionError(n.display + " is only available inside a catch block");
+                    }
+                    return navigate(n, error->at(n.root_name));
                 }
                 case Node::Root::Secret:
                     break;
