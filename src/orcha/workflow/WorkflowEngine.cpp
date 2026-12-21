@@ -7,8 +7,11 @@
 #include "../core/Json.hpp"
 #include "ExecutionContext.hpp"
 #include "IdempotencyKey.hpp"
+#include "Expression.hpp"
 #include "../utils/YamlJson.hpp"
+#include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <regex>
 #include <algorithm>
@@ -92,6 +95,27 @@ namespace Orcha::Workflow {
         const Orcha::Json& inputs,
         bool typed_steps,
         const Orcha::Json& secrets) {
+        Lookup lookup;
+        lookup.by_position = [&](size_t pos) -> const WorkflowStepResult* {
+            return pos >= 1 && pos <= previous_results.size() ? &previous_results[pos - 1] : nullptr;
+        };
+        // The MOST RECENT step with this name wins when names are duplicated
+        // (consistent with the dependency analysis).
+        lookup.by_name = [&](const std::string& name) -> const WorkflowStepResult* {
+            for (const auto& prev : std::views::reverse(previous_results)) {
+                if (!prev.name.empty() && prev.name == name) return &prev;
+            }
+            return nullptr;
+        };
+        return resolve(input, lookup, inputs, typed_steps, secrets);
+    }
+
+    Orcha::Json PlaceholderResolver::resolve(
+        const Orcha::Json& input,
+        const Lookup& lookup,
+        const Orcha::Json& inputs,
+        bool typed_steps,
+        const Orcha::Json& secrets) {
 
         if (input.is_string()) {
             const auto& str = input.get_ref<const std::string&>();
@@ -106,28 +130,20 @@ namespace Orcha::Workflow {
                 if (typed_steps && !whole[4].matched && !whole[6].matched) {
                     const WorkflowStepResult* source = nullptr;
                     if (whole[1].matched) {
-                        if (auto pos = parse_position(whole[1]); pos && *pos <= previous_results.size()) {
-                            source = &previous_results[*pos - 1];
-                        }
+                        if (auto pos = parse_position(whole[1])) source = lookup.by_position(*pos);
                     } else {
-                        const std::string step_name = whole[2].str();
-                        for (const auto& prev : std::views::reverse(previous_results)) {
-                            if (!prev.name.empty() && prev.name == step_name) {
-                                source = &prev;
-                                break;
-                            }
-                        }
+                        source = lookup.by_name(whole[2].str());
                     }
                     return source ? navigate_output(source->output, whole[3].str()) : Orcha::Json(nullptr);
                 }
             }
-            return resolve_string(str, previous_results, inputs, secrets);
+            return resolve_string(str, lookup, inputs, secrets);
         }
 
         if (input.is_object()) {
             Orcha::Json out = Orcha::Json::object();
             for (const auto& [key, value] : input.items()) {
-                out[key] = resolve(value, previous_results, inputs, typed_steps, secrets);
+                out[key] = resolve(value, lookup, inputs, typed_steps, secrets);
             }
             return out;
         }
@@ -135,7 +151,7 @@ namespace Orcha::Workflow {
         if (input.is_array()) {
             Orcha::Json out = Orcha::Json::array();
             for (const auto& elem : input) {
-                out.push_back(resolve(elem, previous_results, inputs, typed_steps, secrets));
+                out.push_back(resolve(elem, lookup, inputs, typed_steps, secrets));
             }
             return out;
         }
@@ -150,14 +166,14 @@ namespace Orcha::Workflow {
         /// Callable from the command's helper threads (it keeps no state).
         class EngineStepHost final : public Core::IStepHost {
         public:
-            EngineStepHost(std::string command, size_t step, std::shared_ptr<Utils::ILogger> logger,
+            EngineStepHost(std::string command, std::string label, std::shared_ptr<Utils::ILogger> logger,
                            std::shared_ptr<const Orcha::Json> secret_values = nullptr)
-                : command_(std::move(command)), step_(step), logger_(std::move(logger)),
+                : command_(std::move(command)), label_(std::move(label)), logger_(std::move(logger)),
                   secrets_(ExecutionContext::capture().secrets), secret_values_(std::move(secret_values)) {}
             [[nodiscard]] int version() const noexcept override { return kVersion; }
             void report_progress(const Orcha::Json& progress) const override {
                 if (logger_) {
-                    logger_->debug("Step " + std::to_string(step_ + 1) + " (" + command_ + ") progress: " +
+                    logger_->debug(label_ + " (" + command_ + ") progress: " +
                                    utf8_prefix(mask_secrets(progress.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace),
                                                             secrets_ ? *secrets_ : std::vector<std::string>{}), 512));
                 }
@@ -174,7 +190,7 @@ namespace Orcha::Workflow {
             }
         private:
             std::string command_;
-            size_t step_;
+            std::string label_;   ///< "Step 3", "Activity 2.then.0"
             std::shared_ptr<Utils::ILogger> logger_;
             /// The run's, taken where the host is made (a step thread): the
             /// command may report progress from threads of its own.
@@ -267,7 +283,7 @@ namespace Orcha::Workflow {
 
     std::string PlaceholderResolver::resolve_string(
         const std::string& input,
-        const std::vector<WorkflowStepResult>& previous_results,
+        const Lookup& lookup,
         const Orcha::Json& inputs,
         const Orcha::Json& secrets) {
 
@@ -307,21 +323,9 @@ namespace Orcha::Workflow {
             const WorkflowStepResult* source = nullptr;
 
             if (match[1].matched) {
-                if (auto pos = parse_position(match[1]);
-                    pos && *pos <= previous_results.size()) {
-                    source = &previous_results[*pos - 1];
-                }
+                if (auto pos = parse_position(match[1])) source = lookup.by_position(*pos);
             } else {
-                // Walk in reverse so the MOST RECENT step with this name wins
-                // when names are duplicated (consistent with the dependency
-                // analysis, which also binds a name to its latest step).
-                const std::string step_name = match[2].str();
-                for (const auto& prev : std::views::reverse(previous_results)) {
-                    if (!prev.name.empty() && prev.name == step_name) {
-                        source = &prev;
-                        break;
-                    }
-                }
+                source = lookup.by_name(match[2].str());
             }
 
             if (source) {
@@ -440,20 +444,68 @@ namespace Orcha::Workflow {
 
     namespace {
 
-        /// For each step, the earlier steps whose output it references.
-        std::vector<std::vector<size_t>> step_dependencies(const WorkflowDefinition& def) {
-            std::vector<std::vector<size_t>> deps(def.steps.size());
-            for (size_t i = 0; i < def.steps.size(); ++i) {
-                const auto refs = PlaceholderResolver::references(def.steps[i].params);
-                for (size_t pos : refs.positions) {
-                    if (pos >= 1 && pos - 1 < i) {
-                        deps[i].push_back(pos - 1);
+        /// Every step reference in @p step and the activities below it.
+        void collect_list_refs(const std::vector<WorkflowStep>& list, PlaceholderResolver::References& out);
+
+        void collect_subtree_refs(const WorkflowStep& step, PlaceholderResolver::References& out) {
+            const auto add = [&out](const PlaceholderResolver::References& r) {
+                out.positions.insert(out.positions.end(), r.positions.begin(), r.positions.end());
+                out.names.insert(out.names.end(), r.names.begin(), r.names.end());
+            };
+            switch (step.kind) {
+                case ActivityKind::Command: add(PlaceholderResolver::references(step.params)); break;
+                case ActivityKind::Fail: add(PlaceholderResolver::references(step.fail_message)); break;
+                default: break;
+            }
+            if (step.condition) {
+                const auto& e = step.condition->references();
+                out.positions.insert(out.positions.end(), e.positions.begin(), e.positions.end());
+                out.names.insert(out.names.end(), e.names.begin(), e.names.end());
+            }
+            collect_list_refs(step.body, out);
+            collect_list_refs(step.else_body, out);
+            for (const auto& c : step.cases) collect_list_refs(c.steps, out);
+            if (step.default_body) collect_list_refs(*step.default_body, out);
+        }
+
+        /// The references of a nested list that reach outside it: a name an
+        /// earlier item of the list defines is bound there, not passed up
+        /// (else a block would wait for an outer sibling of that name).
+        void collect_list_refs(const std::vector<WorkflowStep>& list, PlaceholderResolver::References& out) {
+            std::vector<std::string> defined;
+            for (const auto& s : list) {
+                PlaceholderResolver::References inner;
+                collect_subtree_refs(s, inner);
+                out.positions.insert(out.positions.end(), inner.positions.begin(), inner.positions.end());
+                for (auto& name : inner.names) {
+                    if (std::find(defined.begin(), defined.end(), name) == defined.end()) {
+                        out.names.push_back(std::move(name));
+                    }
+                }
+                if (s.name && !s.name->empty()) defined.push_back(*s.name);
+            }
+        }
+
+        /// For each item of @p steps, the earlier items of the same list whose
+        /// output it (or anything inside it) references, so a block waits for
+        /// a `parallel: true` sibling that something deep inside it uses.
+        /// Positions ({{stepN}}) count top-level items only.
+        std::vector<std::vector<size_t>> step_dependencies(const std::vector<WorkflowStep>& steps, bool top) {
+            std::vector<std::vector<size_t>> deps(steps.size());
+            for (size_t i = 0; i < steps.size(); ++i) {
+                PlaceholderResolver::References refs;
+                collect_subtree_refs(steps[i], refs);
+                if (top) {
+                    for (size_t pos : refs.positions) {
+                        if (pos >= 1 && pos - 1 < i) {
+                            deps[i].push_back(pos - 1);
+                        }
                     }
                 }
                 for (const auto& name : refs.names) {
                     // Bind to the latest earlier step with this name.
                     for (size_t j = i; j-- > 0;) {
-                        if (def.steps[j].name == name) {
+                        if (steps[j].name == name) {
                             deps[i].push_back(j);
                             break;
                         }
@@ -800,6 +852,237 @@ namespace Orcha::Workflow {
         return std::nullopt;
     }
 
+    const char* activity_kind_name(ActivityKind kind) {
+        switch (kind) {
+            case ActivityKind::Command: return "";
+            case ActivityKind::Sequence: return "sequence";
+            case ActivityKind::If: return "if";
+            case ActivityKind::Switch: return "switch";
+            case ActivityKind::Fail: return "fail";
+        }
+        return "";
+    }
+
+    namespace {
+
+        /// Kind keys of the composite activities, in the order they are
+        /// reported; the last four arrive in later slices of Phase 2.
+        constexpr const char* kBlockKeys[] = {"sequence", "if", "switch", "fail",
+                                              "branches", "foreach", "while", "try"};
+        bool block_supported(std::string_view key) {
+            return key == "sequence" || key == "if" || key == "switch" || key == "fail";
+        }
+
+        std::vector<WorkflowStep> parse_list(const Json& list, const std::string& path_prefix,
+                                             const std::string& json_loc, int depth);
+
+        /// A command step (today's step). @p where is its JSON location
+        /// ("steps[2]", "steps[2].then[0]") for messages.
+        WorkflowStep parse_command_item(const Json& step_json, const std::string& where) {
+            WorkflowStep step;
+            if (step_json.contains("command")) {
+                step.command_name = step_json.at("command").get<std::string>();
+            }
+            if (step_json.contains("params")) {
+                step.params = step_json.at("params");
+            } else {
+                step.params = Json::object();
+            }
+            if (step_json.contains("parallel")) {
+                step.parallel = step_json.at("parallel").get<bool>();
+            }
+            if (step_json.contains("name")) {
+                step.name = step_json.at("name").get<std::string>();
+            }
+            if (step_json.contains("timeout_ms")) {
+                step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"), where + ".timeout_ms");
+            }
+            if (step_json.contains("retry")) {
+                step.retry = RetryPolicy::from_json(step_json.at("retry"), where + ".retry");
+            }
+            return step;
+        }
+
+        std::shared_ptr<const Expression> parse_expression(const Json& value, const std::string& where) {
+            if (!value.is_string()) {
+                throw std::invalid_argument("'" + where + "' must be an expression (a string), e.g. "
+                                            "\"steps.check.output.status == 200\"");
+            }
+            try {
+                return Expression::parse(value.get<std::string>());
+            } catch (const std::invalid_argument& ex) {
+                throw std::invalid_argument("'" + where + "' is not a valid expression: " + ex.what());
+            }
+        }
+
+        bool scalar(const Json& v) { return v.is_null() || v.is_boolean() || v.is_number() || v.is_string(); }
+
+        /// One item of a step list. Only an item without "command" can be a
+        /// block: a stored command step that happens to carry "if" or "try"
+        /// keeps running as a command (unknown step keys were always ignored).
+        WorkflowStep parse_item(const Json& item, const std::string& path, const std::string& where,
+                                int depth, bool nested) {
+            if (!item.is_object()) {
+                if (nested) throw std::invalid_argument("'" + where + "' must be an object (an activity)");
+                return parse_command_item(item, where);   // top level: as lenient as before
+            }
+            if (item.contains("command")) return parse_command_item(item, where);
+
+            std::vector<std::string> kinds;
+            for (const char* key : kBlockKeys) {
+                if (item.contains(key)) kinds.emplace_back(key);
+            }
+            if (kinds.empty()) return parse_command_item(item, where);   // fails at run time, as before
+            if (kinds.size() > 1) {
+                throw std::invalid_argument("'" + where + "' has both '" + kinds[0] + "' and '" + kinds[1] +
+                                            "': an activity has exactly one kind");
+            }
+            const std::string& kind = kinds[0];
+            if (!block_supported(kind)) {
+                throw std::invalid_argument("'" + where + "': '" + kind + "' blocks are not supported yet");
+            }
+            if (depth >= kMaxBlockDepth) {
+                throw std::invalid_argument("'" + where + "': blocks are nested more than " +
+                                            std::to_string(kMaxBlockDepth) + " deep");
+            }
+
+            // Block keys are strict: a typo such as "els" must not drop a branch.
+            std::vector<std::string> allowed = {"name", "description"};
+            if (kind == "sequence") allowed.insert(allowed.end(), {"sequence"});
+            if (kind == "if") allowed.insert(allowed.end(), {"if", "then", "else"});
+            if (kind == "switch") allowed.insert(allowed.end(), {"switch", "cases", "default"});
+            if (kind == "fail") allowed.insert(allowed.end(), {"fail"});
+            for (const auto& [key, value] : item.items()) {
+                if (std::find(allowed.begin(), allowed.end(), key) != allowed.end()) continue;
+                if (key == "retry") {
+                    throw std::invalid_argument("'" + where + ".retry': retry applies to command steps only");
+                }
+                if (key == "parallel" || key == "timeout_ms") {
+                    throw std::invalid_argument("'" + where + "." + key + "' on a " + kind +
+                                                " block is not supported yet");
+                }
+                std::string list;
+                for (const auto& a : allowed) list += (list.empty() ? "" : ", ") + a;
+                throw std::invalid_argument("'" + where + "' has the unknown key '" + key + "' for a " + kind +
+                                            " block (allowed: " + list + ")");
+            }
+
+            WorkflowStep step;
+            step.params = Json::object();
+            if (item.contains("name")) {
+                if (!item.at("name").is_string()) throw std::invalid_argument("'" + where + ".name' must be a string");
+                step.name = item.at("name").get<std::string>();
+            }
+            if (item.contains("description") && !item.at("description").is_string()) {
+                throw std::invalid_argument("'" + where + ".description' must be a string");
+            }
+
+            if (kind == "sequence") {
+                step.kind = ActivityKind::Sequence;
+                step.body = parse_list(item.at("sequence"), path + ".sequence.", where + ".sequence", depth + 1);
+            } else if (kind == "if") {
+                step.kind = ActivityKind::If;
+                step.condition = parse_expression(item.at("if"), where + ".if");
+                if (!item.contains("then")) throw std::invalid_argument("'" + where + "' (if) needs a 'then' list");
+                step.body = parse_list(item.at("then"), path + ".then.", where + ".then", depth + 1);
+                if (item.contains("else")) {
+                    step.has_else = true;
+                    step.else_body = parse_list(item.at("else"), path + ".else.", where + ".else", depth + 1);
+                }
+            } else if (kind == "switch") {
+                step.kind = ActivityKind::Switch;
+                step.condition = parse_expression(item.at("switch"), where + ".switch");
+                if (!item.contains("cases") || !item.at("cases").is_array() || item.at("cases").empty()) {
+                    throw std::invalid_argument("'" + where + ".cases' must be a non-empty list of "
+                                                "{\"when\": ..., \"steps\": [...]}");
+                }
+                const auto& cases = item.at("cases");
+                size_t value_count = 0;
+                for (size_t k = 0; k < cases.size(); ++k) {
+                    const std::string cwhere = where + ".cases[" + std::to_string(k) + "]";
+                    const auto& c = cases[k];
+                    if (!c.is_object() || !c.contains("when") || !c.contains("steps")) {
+                        throw std::invalid_argument("'" + cwhere + "' must be {\"when\": ..., \"steps\": [...]}");
+                    }
+                    for (const auto& [key, value] : c.items()) {
+                        if (key != "when" && key != "steps") {
+                            throw std::invalid_argument("'" + cwhere + "' has the unknown key '" + key +
+                                                        "' (allowed: when, steps)");
+                        }
+                    }
+                    SwitchCase sc;
+                    const auto& when = c.at("when");
+                    if (when.is_array()) {
+                        if (when.empty()) throw std::invalid_argument("'" + cwhere + ".when' is an empty list");
+                        for (const auto& v : when) sc.values.push_back(v);
+                    } else {
+                        sc.values.push_back(when);
+                    }
+                    value_count += sc.values.size();
+                    if (value_count > kMaxSwitchValues) {
+                        throw std::invalid_argument("'" + where + ".cases' lists more than " +
+                                                    std::to_string(kMaxSwitchValues) + " 'when' values");
+                    }
+                    for (const auto& v : sc.values) {
+                        if (!scalar(v)) {
+                            throw std::invalid_argument("'" + cwhere + ".when' values must be strings, numbers, "
+                                                        "booleans or null");
+                        }
+                        for (const auto& earlier : step.cases) {
+                            if (std::any_of(earlier.values.begin(), earlier.values.end(),
+                                            [&](const Json& e) { return json_equal(e, v); })) {
+                                throw std::invalid_argument("'" + cwhere + ".when': the value " + v.dump() +
+                                                            " appears in two cases");
+                            }
+                        }
+                        if (std::count_if(sc.values.begin(), sc.values.end(),
+                                          [&](const Json& e) { return json_equal(e, v); }) > 1) {
+                            throw std::invalid_argument("'" + cwhere + ".when' lists " + v.dump() + " twice");
+                        }
+                    }
+                    sc.steps = parse_list(c.at("steps"), path + ".cases." + std::to_string(k) + ".steps.",
+                                          cwhere + ".steps", depth + 1);
+                    step.cases.push_back(std::move(sc));
+                }
+                if (item.contains("default")) {
+                    step.default_body = parse_list(item.at("default"), path + ".default.", where + ".default",
+                                                   depth + 1);
+                }
+            } else {   // fail
+                step.kind = ActivityKind::Fail;
+                if (!item.at("fail").is_string()) {
+                    throw std::invalid_argument("'" + where + ".fail' must be a message (a string)");
+                }
+                step.fail_message = item.at("fail");
+            }
+            return step;
+        }
+
+        std::vector<WorkflowStep> parse_list(const Json& list, const std::string& path_prefix,
+                                             const std::string& json_loc, int depth) {
+            if (!list.is_array()) {
+                throw std::invalid_argument("'" + json_loc + "' must be a list of activities");
+            }
+            std::vector<WorkflowStep> steps;
+            for (size_t i = 0; i < list.size(); ++i) {
+                steps.push_back(parse_item(list[i], path_prefix + std::to_string(i),
+                                           json_loc + "[" + std::to_string(i) + "]", depth, true));
+            }
+            return steps;
+        }
+
+    } // namespace
+
+    size_t count_activities(const std::vector<WorkflowStep>& steps) {
+        size_t n = 0;
+        for (const auto& s : steps) {
+            n += 1 + count_activities(s.body) + count_activities(s.else_body);
+            for (const auto& c : s.cases) n += count_activities(c.steps);
+            if (s.default_body) n += count_activities(*s.default_body);
+        }
+        return n;
+    }
+
     WorkflowDefinition WorkflowDefinition::from_json(const Json& json) {
         WorkflowDefinition def;
 
@@ -865,33 +1148,11 @@ namespace Orcha::Workflow {
         }
 
         if (json.contains("steps") && json.at("steps").is_array()) {
-            for (const auto& step_json : json.at("steps")) {
-                WorkflowStep step;
-
-                if (step_json.contains("command")) {
-                    step.command_name = step_json.at("command").get<std::string>();
-                }
-                if (step_json.contains("params")) {
-                    step.params = step_json.at("params");
-                } else {
-                    step.params = Json::object();
-                }
-                if (step_json.contains("parallel")) {
-                    step.parallel = step_json.at("parallel").get<bool>();
-                }
-                if (step_json.contains("name")) {
-                    step.name = step_json.at("name").get<std::string>();
-                }
-                if (step_json.contains("timeout_ms")) {
-                    step.timeout_ms = parse_timeout_ms(step_json.at("timeout_ms"),
-                                                       "steps[" + std::to_string(def.steps.size()) + "].timeout_ms");
-                }
-                if (step_json.contains("retry")) {
-                    step.retry = RetryPolicy::from_json(step_json.at("retry"),
-                                                        "steps[" + std::to_string(def.steps.size()) + "].retry");
-                }
-
-                def.steps.push_back(step);
+            const auto& steps = json.at("steps");
+            for (size_t i = 0; i < steps.size(); ++i) {
+                def.steps.push_back(parse_item(steps[i], std::to_string(i), "steps[" + std::to_string(i) + "]",
+                                               0, false));
+                def.has_blocks = def.has_blocks || def.steps.back().is_block();
             }
         }
 
@@ -901,8 +1162,162 @@ namespace Orcha::Workflow {
         return def;
     }
 
+    namespace {
+
+        /// One list on the way from the top level to the activity being
+        /// checked, and the index of the item reached in it.
+        struct ScopeFrame {
+            const std::vector<WorkflowStep>* list;
+            size_t index;
+        };
+
+        /// Checks the references of every activity in @p list (and below),
+        /// with lexical scope: an activity sees the items before it in its own
+        /// list and those before each enclosing block in the enclosing lists.
+        std::optional<std::string> check_list_refs(const WorkflowDefinition& definition,
+                                                   const std::vector<WorkflowStep>& list,
+                                                   std::vector<ScopeFrame>& frames,
+                                                   const std::string& path_prefix,
+                                                   const std::string& json_prefix) {
+            constexpr const char* rule = "; a placeholder can only use the output of an earlier step";
+            const auto undeclared_input = [&](const std::vector<std::string>& names) -> std::optional<std::string> {
+                if (!definition.declares_inputs) return std::nullopt;   // plain text there
+                for (const auto& name : names) {
+                    if (!definition.inputs.contains(name)) return name;
+                }
+                return std::nullopt;
+            };
+            frames.push_back({&list, 0});
+            const bool top = frames.size() == 1;
+            for (size_t i = 0; i < list.size(); ++i) {
+                frames.back().index = i;
+                const auto& step = list[i];
+                const size_t top_index = frames.front().index;
+                const std::string path = path_prefix + std::to_string(i);
+                const std::string where = json_prefix + "[" + std::to_string(i) + "]";
+                const std::string who = top
+                    ? "Step " + std::to_string(i + 1) + " (steps[" + std::to_string(i) + "])"
+                    : "Activity " + path + " (" + where + ")";
+
+                PlaceholderResolver::References refs;
+                const bool expression = step.kind == ActivityKind::If || step.kind == ActivityKind::Switch;
+                if (step.kind == ActivityKind::Command) {
+                    refs = PlaceholderResolver::references(step.params);
+                } else if (step.kind == ActivityKind::Fail) {
+                    refs = PlaceholderResolver::references(step.fail_message);
+                } else if (expression && step.condition) {
+                    const auto& e = step.condition->references();
+                    refs.positions = e.positions;
+                    refs.names = e.names;
+                    refs.inputs = e.inputs;
+                    refs.secrets = e.secrets;
+                }
+
+                if (expression) {
+                    // Which branch ran is recorded: branching on a secret
+                    // would leak it a bit at a time.
+                    if (!refs.secrets.empty()) {
+                        return who + " reads secret '" + refs.secrets.front() +
+                               "' in its expression; secrets cannot be used in conditions";
+                    }
+                    for (const auto& name : refs.inputs) {
+                        if (!definition.declares_inputs || !definition.inputs.contains(name)) {
+                            return who + " refers to input '" + name + "' (inputs." + name +
+                                   "), but the workflow declares no such input";
+                        }
+                        if (definition.inputs.at(name).sensitive) {
+                            return who + " reads the sensitive input '" + name +
+                                   "' in its expression; sensitive inputs cannot be used in conditions";
+                        }
+                    }
+                } else {
+                    if (const auto name = undeclared_input(refs.inputs)) {
+                        return who + " refers to input '" + *name + "' ({{inputs." + *name +
+                               "}}), but the workflow declares no such input";
+                    }
+                    if (definition.declares_secrets) {
+                        for (const auto& name : refs.secrets) {
+                            if (std::find(definition.secrets.begin(), definition.secrets.end(), name) ==
+                                definition.secrets.end()) {
+                                return who + " refers to secret '" + name + "' ({{secrets." + name +
+                                       "}}), but the workflow does not list it in \"secrets\"";
+                            }
+                        }
+                    }
+                }
+                for (size_t pos : refs.positions) {
+                    const std::string text = "{{step" + std::to_string(pos) + ".output...}}";
+                    if (pos == PlaceholderResolver::kPositionOutOfRange) {
+                        return who + " refers to a step number that is out of range" + rule;
+                    }
+                    if (pos == 0) {
+                        return who + " refers to step 0 (" + text + "); steps count from 1";
+                    }
+                    if (pos == top_index + 1) {
+                        return top ? who + " refers to its own output (" + text + ")" + rule
+                                   : who + " refers to step " + std::to_string(pos) + " (" + text +
+                                         "), the block it is part of";
+                    }
+                    if (pos > top_index + 1) {
+                        return who + " refers to step " + std::to_string(pos) + " (" + text +
+                               "), which comes after it" + rule;
+                    }
+                }
+                for (const auto& name : refs.names) {
+                    bool visible = false;
+                    for (size_t f = frames.size(); f-- > 0 && !visible;) {
+                        const auto& frame = frames[f];
+                        visible = std::any_of(frame.list->begin(),
+                                              frame.list->begin() + static_cast<std::ptrdiff_t>(frame.index),
+                                              [&](const WorkflowStep& s) { return s.name == name; });
+                    }
+                    if (visible) continue;
+                    const std::string text = "{{steps." + name + ".output...}}";
+                    bool enclosing = false;
+                    for (size_t f = 0; f + 1 < frames.size(); ++f) {
+                        enclosing = enclosing || (*frames[f].list)[frames[f].index].name == name;
+                    }
+                    if (enclosing) {
+                        return who + " refers to step '" + name + "' (" + text + "), the block it is part of";
+                    }
+                    if (step.name == name) return who + " refers to its own output (" + text + ")" + rule;
+                    return top ? who + " refers to step '" + name + "' (" + text +
+                                     "), but no earlier step has that name"
+                               : who + " refers to step '" + name + "' (" + text +
+                                     "), but no earlier step it can see has that name (names inside "
+                                     "other blocks are not visible)";
+                }
+
+                // The block's own lists.
+                const auto check = [&](const std::vector<WorkflowStep>& child, const std::string& part,
+                                       const std::string& json_part) {
+                    return check_list_refs(definition, child, frames, path + "." + part + ".", where + "." + json_part);
+                };
+                std::optional<std::string> error;
+                switch (step.kind) {
+                    case ActivityKind::Sequence: error = check(step.body, "sequence", "sequence"); break;
+                    case ActivityKind::If:
+                        error = check(step.body, "then", "then");
+                        if (!error && step.has_else) error = check(step.else_body, "else", "else");
+                        break;
+                    case ActivityKind::Switch:
+                        for (size_t k = 0; k < step.cases.size() && !error; ++k) {
+                            error = check(step.cases[k].steps, "cases." + std::to_string(k) + ".steps",
+                                          "cases[" + std::to_string(k) + "].steps");
+                        }
+                        if (!error && step.default_body) error = check(*step.default_body, "default", "default");
+                        break;
+                    default: break;
+                }
+                if (error) return error;
+            }
+            frames.pop_back();
+            return std::nullopt;
+        }
+
+    } // namespace
+
     std::optional<std::string> reference_error(const WorkflowDefinition& definition) {
-        constexpr const char* rule = "; a placeholder can only use the output of an earlier step";
         const auto undeclared_input = [&](const std::vector<std::string>& names) -> std::optional<std::string> {
             if (!definition.declares_inputs) return std::nullopt;   // plain text there
             for (const auto& name : names) {
@@ -910,51 +1325,8 @@ namespace Orcha::Workflow {
             }
             return std::nullopt;
         };
-        for (size_t i = 0; i < definition.steps.size(); ++i) {
-            const auto& step = definition.steps[i];
-            const auto refs = PlaceholderResolver::references(step.params);
-            const std::string who = "Step " + std::to_string(i + 1) + " (steps[" + std::to_string(i) + "])";
-            if (const auto name = undeclared_input(refs.inputs)) {
-                return who + " refers to input '" + *name + "' ({{inputs." + *name +
-                       "}}), but the workflow declares no such input";
-            }
-            if (definition.declares_secrets) {
-                for (const auto& name : refs.secrets) {
-                    if (std::find(definition.secrets.begin(), definition.secrets.end(), name) ==
-                        definition.secrets.end()) {
-                        return who + " refers to secret '" + name + "' ({{secrets." + name +
-                               "}}), but the workflow does not list it in \"secrets\"";
-                    }
-                }
-            }
-            for (size_t pos : refs.positions) {
-                const std::string text = "{{step" + std::to_string(pos) + ".output...}}";
-                if (pos == PlaceholderResolver::kPositionOutOfRange) {
-                    return who + " refers to a step number that is out of range" + rule;
-                }
-                if (pos == 0) {
-                    return who + " refers to step 0 (" + text + "); steps count from 1";
-                }
-                if (pos == i + 1) {
-                    return who + " refers to its own output (" + text + ")" + rule;
-                }
-                if (pos > i + 1) {
-                    return who + " refers to step " + std::to_string(pos) + " (" + text +
-                           "), which comes after it" + rule;
-                }
-            }
-            for (const auto& name : refs.names) {
-                const auto before = definition.steps.begin() + static_cast<std::ptrdiff_t>(i);
-                if (std::none_of(definition.steps.begin(), before,
-                                 [&](const WorkflowStep& s) { return s.name == name; })) {
-                    const std::string text = "{{steps." + name + ".output...}}";
-                    return step.name == name
-                        ? who + " refers to its own output (" + text + ")" + rule
-                        : who + " refers to step '" + name + "' (" + text +
-                              "), but no earlier step has that name";
-                }
-            }
-        }
+        std::vector<ScopeFrame> frames;
+        if (auto error = check_list_refs(definition, definition.steps, frames, "", "steps")) return error;
         // Outputs are evaluated after every step: any step will do.
         if (definition.outputs) {
             const size_t count = definition.steps.size();
@@ -1093,8 +1465,9 @@ namespace Orcha::Workflow {
         using Clock = Core::ExecutionControl::Clock;
         using std::chrono::milliseconds;
 
-        const size_t step_count = definition.steps.size();
-        const auto deps = step_dependencies(definition);
+        // Every activity counts, blocks included (a flat workflow: its steps).
+        const size_t step_count = count_activities(definition.steps);
+        const bool has_blocks = std::ranges::any_of(definition.steps, &WorkflowStep::is_block);
 
         // Run id behind each step's idempotency key: the stored run's id, or
         // a fresh one for a run that is not stored (CLI).
@@ -1135,7 +1508,8 @@ namespace Orcha::Workflow {
         if (step_count > options_.max_steps) {
             result.success = false;
             result.error_message = "The workflow has " + std::to_string(step_count) +
-                " steps; the limit is " + std::to_string(options_.max_steps) + " (workflow.max_steps)";
+                (has_blocks ? " activities" : " steps") + "; the limit is " +
+                std::to_string(options_.max_steps) + " (workflow.max_steps)";
             if (logger_) logger_->warn(result.error_message);
             return result;
         }
@@ -1157,12 +1531,93 @@ namespace Orcha::Workflow {
             return result;
         }
         const Orcha::Json& inputs = result.inputs;   // read-only from here: shared by step threads
-        result.step_results.resize(step_count);
-        // Guards result.step_results: `parallel: true` steps run concurrently
-        // with the steps that follow them.
+
+        // One execution of a step list: the top level, or a block's list
+        // (docs/wf-phase2-composite-activities.md §4). Lists live in `lists`
+        // (a deque: addresses stay valid) until the run's result is built.
+        struct ListRun {
+            const std::vector<WorkflowStep>* steps = nullptr;
+            /// By item index; guarded by results_mutex (`parallel: true` steps
+            /// run concurrently with the items that follow them).
+            std::vector<WorkflowStepResult> results;
+            std::vector<char> done;                    ///< result recorded; results_mutex
+            std::vector<Orcha::Json> executed_params;  ///< for rollback; results_mutex
+            /// Completion signal of each launched `parallel: true` item.
+            std::vector<std::shared_future<void>> in_flight;
+            std::vector<std::vector<size_t>> deps;
+            std::vector<ListRun*> child;   ///< the list each block item ran (main strand only)
+            ListRun* parent = nullptr;
+            size_t parent_index = 0;       ///< the block item in parent that runs this list
+            std::string path_prefix;       ///< "" at the top, "2.then." below
+            bool top = false;
+        };
+        struct ActivityRef {
+            ListRun* list = nullptr;
+            size_t index = 0;
+        };
+        std::deque<ListRun> lists;   // only the run's own thread adds to it
         std::mutex results_mutex;
-        // Completion signal of each launched `parallel: true` step.
-        std::vector<std::shared_future<void>> in_flight(step_count);
+        const auto new_list = [&](const std::vector<WorkflowStep>& steps, ListRun* parent, size_t parent_index,
+                                  std::string path_prefix) -> ListRun& {
+            ListRun& l = lists.emplace_back();
+            l.steps = &steps;
+            l.results.resize(steps.size());
+            l.done.resize(steps.size(), 0);
+            l.executed_params.resize(steps.size());
+            l.in_flight.resize(steps.size());
+            l.child.resize(steps.size(), nullptr);
+            l.top = parent == nullptr;
+            l.deps = step_dependencies(steps, l.top);
+            l.parent = parent;
+            l.parent_index = parent_index;
+            l.path_prefix = std::move(path_prefix);
+            return l;
+        };
+        // "step 3" at the top level (as before), "activity 2.then.0" below.
+        const auto label = [](const ListRun& l, size_t i) {
+            return l.top ? "step " + std::to_string(i + 1) : "activity " + l.path_prefix + std::to_string(i);
+        };
+        const auto capitalized = [](std::string s) {
+            if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = static_cast<char>(s[0] - 'a' + 'A');
+            return s;
+        };
+        // What step idempotency keys are derived from: the 1-based index at
+        // the top level (keys of existing workflows do not change), the path below.
+        const auto key_id = [](const ListRun& l, size_t i) {
+            return l.top ? std::to_string(i + 1) : l.path_prefix + std::to_string(i);
+        };
+        // Lexical scope: the items before i in its list, then those before
+        // each enclosing block. Callers hold results_mutex.
+        const auto find_named = [](const ListRun& l, size_t i, const std::string& name) -> ActivityRef {
+            const ListRun* list = &l;
+            size_t upto = i;
+            while (list) {
+                for (size_t j = upto; j-- > 0;) {
+                    if ((*list->steps)[j].name == name) return {const_cast<ListRun*>(list), j};
+                }
+                upto = list->parent_index;
+                list = list->parent;
+            }
+            return {};
+        };
+        const auto find_position = [](const ListRun& l, size_t pos) -> ActivityRef {
+            const ListRun* top = &l;
+            while (top->parent) top = top->parent;
+            if (pos < 1 || pos > top->results.size()) return {};
+            return {const_cast<ListRun*>(top), pos - 1};
+        };
+        const auto lookup_for = [&](const ListRun& l, size_t i) {
+            PlaceholderResolver::Lookup lookup;
+            lookup.by_position = [&l, &find_position](size_t pos) -> const WorkflowStepResult* {
+                const auto ref = find_position(l, pos);
+                return ref.list ? &ref.list->results[ref.index] : nullptr;
+            };
+            lookup.by_name = [&l, i, &find_named](const std::string& name) -> const WorkflowStepResult* {
+                const auto ref = find_named(l, i, name);
+                return ref.list ? &ref.list->results[ref.index] : nullptr;
+            };
+            return lookup;
+        };
         // Parallel steps running now (at most max_parallel_steps); guarded by
         // slots_mutex, signalled when one finishes.
         std::size_t parallel_running = 0;
@@ -1170,13 +1625,12 @@ namespace Orcha::Workflow {
         std::condition_variable_any slot_freed;
         // Bytes of step output kept so far (max_run_output_bytes); results_mutex.
         std::size_t run_output_bytes = 0;
-        // For rollback: the order steps succeeded in, and the resolved
-        // parameters each ran with. Guarded by results_mutex.
-        std::vector<size_t> completion_order;
-        std::vector<Orcha::Json> executed_params(step_count);
-        // The step whose failure ended the run (the first to fail, in time);
-        // guarded by results_mutex.
-        std::optional<size_t> first_failure;
+        // For rollback: the order command activities succeeded in (their
+        // resolved parameters are in their list). Guarded by results_mutex.
+        std::vector<ActivityRef> completion_order;
+        // The activity whose failure ended the run (the first to fail, in
+        // time); guarded by results_mutex.
+        std::optional<ActivityRef> first_failure;
         // Whether an outside cancel (user, shutdown, parent) had already come
         // when first_failure was recorded: then the run was cancelled, even if
         // that step failed on its own. Guarded by results_mutex.
@@ -1185,7 +1639,7 @@ namespace Orcha::Workflow {
 
         // The failed step that stopped the run, unless the cancel came from
         // outside (user or shutdown).
-        const auto failure_behind_cancel = [&]() -> std::optional<size_t> {
+        const auto failure_behind_cancel = [&]() -> std::optional<ActivityRef> {
             std::lock_guard lock(results_mutex);
             if (first_failure && !cancelled_from_outside()) return first_failure;
             return std::nullopt;
@@ -1194,7 +1648,7 @@ namespace Orcha::Workflow {
         // itself said (@p detail, possibly empty).
         const auto cancel_message = [&](const std::string& detail) -> std::string {
             if (const auto failed = failure_behind_cancel()) {
-                const std::string reason = "Cancelled: step " + std::to_string(*failed + 1) + " failed";
+                const std::string reason = "Cancelled: " + label(*failed->list, failed->index) + " failed";
                 return detail.empty() ? reason : reason + " (" + detail + ")";
             }
             if (detail.empty()) return "Cancelled";
@@ -1210,9 +1664,9 @@ namespace Orcha::Workflow {
             bool invoked = false;                  // the command was called
             std::size_t counted_output_bytes = 0;  // added to run_output_bytes
         };
-        auto run_attempt = [&](size_t i, int attempt, std::optional<Orcha::Json>& resolved_params,
+        auto run_attempt = [&](ListRun& l, size_t i, int attempt, std::optional<Orcha::Json>& resolved_params,
                                const std::string& key) -> Attempt {
-            const auto& step = definition.steps[i];
+            const auto& step = (*l.steps)[i];
             Attempt a;
             WorkflowStepResult& step_result = a.result;
             bool& own_deadline_timed_out = a.own_deadline_timed_out;
@@ -1272,7 +1726,7 @@ namespace Orcha::Workflow {
                         : "; a recovery probe is in progress");
                 breaker = nullptr;   // nothing was admitted, nothing to record
             } else {
-                const EngineStepHost host(step.command_name, i, logger_, secret_values);
+                const EngineStepHost host(step.command_name, capitalized(label(l, i)), logger_, secret_values);
                 const Core::ExecutionControl control(run_stop.get_token(), deadline, attempt,
                                                  key,
                                                  options_.max_step_output_bytes, &host);
@@ -1284,7 +1738,8 @@ namespace Orcha::Workflow {
                 try {
                     if (!resolved_params) {
                         std::lock_guard lock(results_mutex);
-                        resolved_params = PlaceholderResolver::resolve(step.params, result.step_results, inputs,
+                        const auto lookup = lookup_for(l, i);
+                        resolved_params = PlaceholderResolver::resolve(step.params, lookup, inputs,
                                                                        false, secrets_json);
                         // run_job "arguments" feed typed inputs: there a
                         // whole-value step placeholder keeps its type (a new
@@ -1292,13 +1747,14 @@ namespace Orcha::Workflow {
                         if (step.command_name == "run_job" && step.params.is_object() &&
                             step.params.contains("arguments") && resolved_params->is_object()) {
                             (*resolved_params)["arguments"] = PlaceholderResolver::resolve(
-                                step.params.at("arguments"), result.step_results, inputs, /*typed_steps=*/true,
+                                step.params.at("arguments"), lookup, inputs, /*typed_steps=*/true,
                                 secrets_json);
                         }
-                        executed_params[i] = *resolved_params;
+                        l.executed_params[i] = *resolved_params;
                     }
                     a.invoked = true;
-                    step_result = execute_single_step(step, *resolved_params, static_cast<int>(i), control);
+                    step_result = execute_single_step(step, *resolved_params, l.top ? static_cast<int>(i) : -1,
+                                                      control);
                     stopped_before_return = run_stop.stop_requested();
                 } catch (const std::exception& ex) {
                     a.invoked = true;
@@ -1404,24 +1860,24 @@ namespace Orcha::Workflow {
 
         // Runs step i after every step it references has finished, so a
         // reference to a still-running parallel step never sees a blank result.
-        auto run_step = [&](size_t i) -> WorkflowStepResult {
-            for (size_t dep : deps[i]) {
-                if (in_flight[dep].valid()) {
-                    in_flight[dep].wait();
+        auto run_step = [&](ListRun& l, size_t i) -> WorkflowStepResult {
+            for (size_t dep : l.deps[i]) {
+                if (l.in_flight[dep].valid()) {
+                    l.in_flight[dep].wait();
                 }
             }
 
-            const auto& step = definition.steps[i];
+            const auto& step = (*l.steps)[i];
             std::optional<Orcha::Json> resolved_params;   // resolved once, for every attempt
             // The same for every attempt; computed before any breaker admission
             // (an exception here must not leave an admission open).
-            const std::string key = step_key(key_run_id, i, definition.steps[i].command_name, "execute");
+            const std::string key = step_key(key_run_id, key_id(l, i), step.command_name, "execute");
             std::vector<FailedAttempt> failed_attempts;   // every command attempt but the last
             int invoked = 0;
             Attempt a;
             for (int attempt = 1;; ++attempt) {
                 const auto attempt_started = Clock::now();
-                a = run_attempt(i, attempt, resolved_params, key);
+                a = run_attempt(l, i, attempt, resolved_params, key);
                 if (a.invoked) ++invoked;
                 if (!step.retry || !a.invoked || !should_retry(*step.retry, a, attempt)) break;
 
@@ -1486,21 +1942,22 @@ namespace Orcha::Workflow {
                 step_result.attempts = invoked;
                 step_result.failed_attempts = std::move(failed_attempts);
             }
-            step_result.step_index = static_cast<int>(i);
+            step_result.step_index = l.top ? static_cast<int>(i) : -1;
             step_result.command_name = step.command_name;
             step_result.name = step.name.value_or("");
 
             if (!step_result.skipped) {
-                log_step_complete(step_result, static_cast<int>(i));
+                log_step_complete(step_result, capitalized(label(l, i)));
             }
             bool stop_the_rest = false;
             {
                 std::lock_guard lock(results_mutex);
-                result.step_results[i] = step_result;
+                l.results[i] = step_result;
+                l.done[i] = 1;
                 if (step_result.success) {
-                    completion_order.push_back(i);
+                    completion_order.push_back({&l, i});
                 } else if (!first_failure && !step_result.skipped) {
-                    first_failure = i;
+                    first_failure = ActivityRef{&l, i};
                     cancel_came_first = cancelled_from_outside();
                     stop_the_rest = true;
                 }
@@ -1516,21 +1973,22 @@ namespace Orcha::Workflow {
         // An exception that escaped run_step on a parallel task (past the
         // command call: logging, bookkeeping) would otherwise be lost in the
         // future: record it as the step's failure and stop the run.
-        auto record_escaped = [&](size_t i, const std::string& what) {
+        auto record_escaped = [&](ListRun& l, size_t i, const std::string& what) {
             bool stop_the_rest = false;
             {
                 std::lock_guard lock(results_mutex);
-                auto& r = result.step_results[i];
-                if (r.step_index < 0) {
+                auto& r = l.results[i];
+                if (!l.done[i]) {
                     r.success = false;
                     r.failure = StepFailure::Command;
                     r.error_message = "Step failed: " + what;
-                    r.step_index = static_cast<int>(i);
-                    r.command_name = definition.steps[i].command_name;
-                    r.name = definition.steps[i].name.value_or("");
+                    r.step_index = l.top ? static_cast<int>(i) : -1;
+                    r.command_name = (*l.steps)[i].command_name;
+                    r.name = (*l.steps)[i].name.value_or("");
+                    l.done[i] = 1;
                 }
                 if (!first_failure) {
-                    first_failure = i;
+                    first_failure = ActivityRef{&l, i};
                     cancel_came_first = cancelled_from_outside();
                     stop_the_rest = true;
                 }
@@ -1538,104 +1996,340 @@ namespace Orcha::Workflow {
             if (stop_the_rest) run_stop.request_stop();
         };
 
-        auto wait_all = [&in_flight] {
-            for (auto& f : in_flight) {
+        // Structured join: a list ends only when its `parallel: true` items
+        // have ended too (tasks reference locals of this frame).
+        auto wait_list = [](ListRun& l) {
+            for (auto& f : l.in_flight) {
                 if (f.valid()) {
                     f.wait();
                 }
             }
         };
 
-        try {
-            for (size_t i = 0; i < step_count; ++i) {
-                // A failure or cancel ended the run: the rest are skipped.
-                if (run_stop.stop_requested()) {
-                    break;
+        // Expressions read results through the same scope as placeholders.
+        // Built per evaluation; callers hold results_mutex.
+        struct ScopeEnv final : ExpressionEnv {
+            const std::function<ActivityRef(const std::string&)>& named;
+            const std::function<ActivityRef(size_t)>& positioned;
+            const Orcha::Json* bound_inputs;
+            ScopeEnv(const std::function<ActivityRef(const std::string&)>& n,
+                     const std::function<ActivityRef(size_t)>& p, const Orcha::Json* in)
+                : named(n), positioned(p), bound_inputs(in) {}
+            static const Orcha::Json* output_of(const ActivityRef& ref, std::string& why) {
+                if (!ref.list || !ref.list->done[ref.index]) {
+                    why = "has not run";
+                    return nullptr;
                 }
-                const auto& step = definition.steps[i];
-                log_step_start(step, static_cast<int>(i));
+                const auto& r = ref.list->results[ref.index];
+                if (!r.success) {
+                    why = "did not succeed";
+                    return nullptr;
+                }
+                return &r.output;
+            }
+            const Orcha::Json* step_output(const std::string& name, std::string& why) const override {
+                return output_of(named(name), why);
+            }
+            const Orcha::Json* step_output(size_t position, std::string& why) const override {
+                return output_of(positioned(position), why);
+            }
+            const Orcha::Json* inputs() const override { return bound_inputs; }
+        };
 
-                if (step.parallel) {
-                    // Wait for a free slot (max_parallel_steps), but not past
-                    // a cancel or the run's deadline: the step then runs here
-                    // and records the cancel/timeout itself, starting no thread.
-                    bool have_slot = false;
-                    {
-                        std::unique_lock lock(slots_mutex);
-                        const auto free = [&] { return parallel_running < options_.max_parallel_steps; };
-                        have_slot = run_deadline
-                            ? slot_freed.wait_until(lock, run_stop.get_token(), *run_deadline, free)
-                            : slot_freed.wait(lock, run_stop.get_token(), free);
-                        if (have_slot) ++parallel_running;
-                    }
-                    if (!have_slot) {
-                        if (run_stop.stop_requested()) {
-                            break;   // skipped, like the steps after it
+        // Records a block's own failure (a condition that cannot be
+        // evaluated, a fail activity, no matching case).
+        const auto record_block = [&](ListRun& l, size_t i, WorkflowStepResult r, bool own_failure) {
+            if (!r.success) log_step_complete(r, capitalized(label(l, i)));
+            bool stop_the_rest = false;
+            {
+                std::lock_guard lock(results_mutex);
+                l.results[i] = std::move(r);
+                l.done[i] = 1;
+                if (own_failure && !first_failure) {
+                    first_failure = ActivityRef{&l, i};
+                    cancel_came_first = cancelled_from_outside();
+                    stop_the_rest = true;
+                }
+            }
+            if (stop_the_rest) run_stop.request_stop();
+        };
+
+        std::function<bool(ListRun&)> run_list;
+
+        // A block item (docs/wf-phase2-composite-activities.md §2.2): choose
+        // its list, run it, and derive the block's outcome and output from it.
+        auto run_block = [&](ListRun& l, size_t i) -> bool {
+            for (size_t dep : l.deps[i]) {
+                if (l.in_flight[dep].valid()) {
+                    l.in_flight[dep].wait();
+                }
+            }
+            if (run_stop.stop_requested()) return false;   // reported as skipped
+            const auto& step = (*l.steps)[i];
+            const std::string path = l.path_prefix + std::to_string(i);
+            if (logger_) {
+                logger_->debug("Starting " + label(l, i) + ": " + activity_kind_name(step.kind));
+            }
+
+            WorkflowStepResult r;
+            r.kind = activity_kind_name(step.kind);
+            r.name = step.name.value_or("");
+            r.step_index = l.top ? static_cast<int>(i) : -1;
+
+            const std::vector<WorkflowStep>* chosen = nullptr;
+            std::string part;
+            std::optional<std::string> own_error;
+            StepFailure own_failure = StepFailure::Validation;
+            try {
+                const std::function<ActivityRef(const std::string&)> named =
+                    [&](const std::string& name) { return find_named(l, i, name); };
+                const std::function<ActivityRef(size_t)> positioned =
+                    [&](size_t pos) { return find_position(l, pos); };
+                const ScopeEnv env(named, positioned, definition.declares_inputs ? &inputs : nullptr);
+                switch (step.kind) {
+                    case ActivityKind::Sequence:
+                        chosen = &step.body;
+                        part = "sequence";
+                        break;
+                    case ActivityKind::If: {
+                        Orcha::Json v;
+                        {
+                            std::lock_guard lock(results_mutex);
+                            v = step.condition->evaluate(env);
                         }
-                        (void)run_step(i);   // records the timeout
+                        if (!v.is_boolean()) {
+                            throw ExpressionError("the condition gave " + json_type_name(v) + ", not a boolean");
+                        }
+                        if (v.get<bool>()) {
+                            chosen = &step.body;
+                            part = "then";
+                            r.branch = "then";
+                        } else if (step.has_else) {
+                            chosen = &step.else_body;
+                            part = "else";
+                            r.branch = "else";
+                        } else {
+                            r.branch = Orcha::Json(nullptr);
+                        }
+                        break;
+                    }
+                    case ActivityKind::Switch: {
+                        Orcha::Json v;
+                        {
+                            std::lock_guard lock(results_mutex);
+                            v = step.condition->evaluate(env);
+                        }
+                        for (size_t k = 0; k < step.cases.size() && !chosen; ++k) {
+                            const auto& values = step.cases[k].values;
+                            if (std::any_of(values.begin(), values.end(),
+                                            [&](const Json& e) { return json_equal(e, v); })) {
+                                chosen = &step.cases[k].steps;
+                                part = "cases." + std::to_string(k) + ".steps";
+                                r.branch = k;
+                            }
+                        }
+                        if (!chosen && step.default_body) {
+                            chosen = &*step.default_body;
+                            part = "default";
+                            r.branch = "default";
+                        }
+                        if (!chosen) {
+                            own_error = "switch: no case matches the value " +
+                                        utf8_prefix(v.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace), 200) +
+                                        " and there is no default";
+                        }
+                        break;
+                    }
+                    case ActivityKind::Fail: {
+                        Orcha::Json message;
+                        {
+                            std::lock_guard lock(results_mutex);
+                            message = PlaceholderResolver::resolve(step.fail_message, lookup_for(l, i), inputs,
+                                                                   false, secrets_json);
+                        }
+                        own_error = message.is_string() ? message.get<std::string>() : message.dump();
+                        own_failure = StepFailure::Command;
+                        break;
+                    }
+                    case ActivityKind::Command:
+                        break;
+                }
+            } catch (const ExpressionError& ex) {
+                own_error = std::string(activity_kind_name(step.kind)) + ": " + ex.what();
+                own_failure = StepFailure::Validation;
+            } catch (const std::exception& ex) {
+                own_error = std::string(activity_kind_name(step.kind)) + ": " + ex.what();
+                own_failure = StepFailure::Command;
+            }
+
+            if (own_error) {
+                r.success = false;
+                r.failure = own_failure;
+                r.error_message = *own_error;
+                record_block(l, i, std::move(r), true);
+                return false;
+            }
+            if (!chosen) {   // an if without else whose condition was false
+                r.success = true;
+                record_block(l, i, std::move(r), false);
+                return true;
+            }
+
+            ListRun& child = new_list(*chosen, &l, i, path + "." + part + ".");
+            l.child[i] = &child;
+            const bool ok = run_list(child);
+            if (ok) {
+                r.success = true;
+                // The last item in list order (a successful list ran them all).
+                std::lock_guard lock(results_mutex);
+                r.output = child.results.empty() ? Orcha::Json(nullptr) : child.results.back().output;
+            } else {
+                r.success = false;
+                std::lock_guard lock(results_mutex);
+                // Inside this block: the block fails with that failure.
+                bool inside = false;
+                if (first_failure) {
+                    for (const ListRun* up = first_failure->list; up && !inside; up = up->parent) {
+                        inside = up == &child;
+                    }
+                }
+                const WorkflowStepResult* failed = inside ? &first_failure->list->results[first_failure->index] : nullptr;
+                if (!failed) {
+                    // Something outside stopped the run first; a child that
+                    // still failed on its own (it finished despite the stop)
+                    // keeps its own outcome, as a flat step would.
+                    for (size_t k = 0; k < child.results.size() && !failed; ++k) {
+                        const auto& c = child.results[k];
+                        if (child.done[k] && !c.success && !c.skipped && c.failure != StepFailure::Cancelled) failed = &c;
+                    }
+                }
+                if (failed) {
+                    r.failure = failed->failure;
+                    r.error_message = failed->error_message;
+                } else {
+                    r.failure = StepFailure::Cancelled;
+                    r.error_message = cancel_message("");
+                }
+            }
+            record_block(l, i, std::move(r), false);
+            return ok;
+        };
+
+        run_list = [&](ListRun& l) -> bool {
+            try {
+                for (size_t i = 0; i < l.steps->size(); ++i) {
+                    // A failure or cancel ended the run: the rest are skipped.
+                    if (run_stop.stop_requested()) {
+                        break;
+                    }
+                    const auto& step = (*l.steps)[i];
+                    if (step.is_block()) {
+                        if (!run_block(l, i)) break;
                         continue;
                     }
-                    // in_flight is pre-sized and only element i is written
-                    // here; tasks read elements < i, so there is no race.
-                    in_flight[i] = std::async(std::launch::async,
-                                              [run_step, record_escaped, context, i, &parallel_running, &slots_mutex, &slot_freed] {
-                        // The slot is released however the step ends; the
-                        // frame outlives the task (wait_all() before return).
-                        struct Release {
-                            std::size_t& running; std::mutex& m; std::condition_variable_any& cv;
-                            ~Release() { { std::lock_guard l(m); --running; } cv.notify_all(); }
-                        } release{parallel_running, slots_mutex, slot_freed};
-                        ExecutionContext::Scope scope(context);
-                        try {
-                            (void)run_step(i);
-                        } catch (const std::exception& ex) {
-                            record_escaped(i, ex.what());
-                        } catch (...) {
-                            record_escaped(i, "unknown error");
-                        }
-                    }).share();
-                    continue;
-                }
+                    log_step_start(step, label(l, i));
 
-                auto step_result = run_step(i);
-                // Stop on failure for non-parallel steps
-                if (!step_result.success) {
-                    break;
+                    if (step.parallel) {
+                        // Wait for a free slot (max_parallel_steps), but not past
+                        // a cancel or the run's deadline: the step then runs here
+                        // and records the cancel/timeout itself, starting no thread.
+                        bool have_slot = false;
+                        {
+                            std::unique_lock lock(slots_mutex);
+                            const auto free = [&] { return parallel_running < options_.max_parallel_steps; };
+                            have_slot = run_deadline
+                                ? slot_freed.wait_until(lock, run_stop.get_token(), *run_deadline, free)
+                                : slot_freed.wait(lock, run_stop.get_token(), free);
+                            if (have_slot) ++parallel_running;
+                        }
+                        if (!have_slot) {
+                            if (run_stop.stop_requested()) {
+                                break;   // skipped, like the steps after it
+                            }
+                            (void)run_step(l, i);   // records the timeout
+                            continue;
+                        }
+                        // in_flight is pre-sized and only element i is written
+                        // here; tasks read elements < i, so there is no race.
+                        ListRun* list = &l;
+                        l.in_flight[i] = std::async(std::launch::async,
+                                                    [run_step, record_escaped, context, list, i, &parallel_running,
+                                                     &slots_mutex, &slot_freed] {
+                            // The slot is released however the step ends; the
+                            // frame outlives the task (wait_list() before return).
+                            struct Release {
+                                std::size_t& running; std::mutex& m; std::condition_variable_any& cv;
+                                ~Release() { { std::lock_guard l(m); --running; } cv.notify_all(); }
+                            } release{parallel_running, slots_mutex, slot_freed};
+                            ExecutionContext::Scope scope(context);
+                            try {
+                                (void)run_step(*list, i);
+                            } catch (const std::exception& ex) {
+                                record_escaped(*list, i, ex.what());
+                            } catch (...) {
+                                record_escaped(*list, i, "unknown error");
+                            }
+                        }).share();
+                        continue;
+                    }
+
+                    auto step_result = run_step(l, i);
+                    // Stop on failure for non-parallel steps
+                    if (!step_result.success) {
+                        break;
+                    }
                 }
+            } catch (...) {
+                run_stop.request_stop();   // don't wait for siblings to finish on their own
+                wait_list(l);              // tasks reference locals of this frame
+                throw;
             }
-        } catch (...) {
-            run_stop.request_stop();   // don't wait for siblings to finish on their own
-            wait_all();                // tasks reference locals of this frame
-            throw;
-        }
-        wait_all();
+            wait_list(l);
+            std::lock_guard lock(results_mutex);
+            for (size_t i = 0; i < l.results.size(); ++i) {
+                if (!l.done[i] || !l.results[i].success) return false;
+            }
+            return true;
+        };
+
+        ListRun& top = new_list(definition.steps, nullptr, 0, "");
+        (void)run_list(top);
 
         // All tasks have finished: no more concurrent access to the results.
-        // Steps that never started are reported as skipped, with the reason.
+        // Activities that never started, in every list that ran, are reported
+        // as skipped, with the reason. Lists that never ran are not listed.
         std::string skip_reason = "Not run: the run was cancelled";
-        if (first_failure && result.step_results[*first_failure].failure != StepFailure::Cancelled) {
-            skip_reason = "Not run: step " + std::to_string(*first_failure + 1) +
-                (result.step_results[*first_failure].failure == StepFailure::Timeout ? " timed out" : " failed");
+        const WorkflowStepResult* failed =
+            first_failure ? &first_failure->list->results[first_failure->index] : nullptr;
+        if (failed && failed->failure != StepFailure::Cancelled) {
+            skip_reason = "Not run: " + label(*first_failure->list, first_failure->index) +
+                (failed->failure == StepFailure::Timeout ? " timed out" : " failed");
         }
-        for (size_t i = 0; i < step_count; ++i) {
-            auto& r = result.step_results[i];
-            if (r.step_index < 0 || r.skipped) {
-                r.skipped = true;
-                r.success = false;
-                r.failure = StepFailure::Cancelled;
-                r.step_index = static_cast<int>(i);
-                r.command_name = definition.steps[i].command_name;
-                r.name = definition.steps[i].name.value_or("");
-                r.error_message = skip_reason;
+        for (auto& l : lists) {
+            for (size_t i = 0; i < l.results.size(); ++i) {
+                auto& r = l.results[i];
+                if (!l.done[i] || r.skipped) {
+                    const auto& step = (*l.steps)[i];
+                    r.skipped = true;
+                    r.success = false;
+                    r.failure = StepFailure::Cancelled;
+                    r.step_index = l.top ? static_cast<int>(i) : -1;
+                    r.command_name = step.command_name;
+                    r.name = step.name.value_or("");
+                    r.kind = activity_kind_name(step.kind);
+                    r.error_message = skip_reason;
+                }
             }
         }
-        result.success = std::ranges::all_of(result.step_results,
+        // The run succeeds when its top-level list does (with blocks, a
+        // failure absorbed inside one leaves a failed entry in a good run).
+        result.success = std::ranges::all_of(top.results,
             [](const auto& r) { return r.success; });
         // Outputs: evaluated once, only when every step succeeded, and held
         // to the same limits as one more step output.
         std::optional<std::string> outputs_error;
         if (result.success && definition.outputs) {
-            Orcha::Json outputs = PlaceholderResolver::resolve(*definition.outputs, result.step_results,
+            Orcha::Json outputs = PlaceholderResolver::resolve(*definition.outputs, top.results,
                                                                inputs, /*typed_steps=*/true);
             const auto bytes = outputs.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace).size();
             if (bytes > options_.max_step_output_bytes) {
@@ -1657,30 +2351,44 @@ namespace Orcha::Workflow {
             // The run failed because of the first step to fail, not because
             // of the steps that were cancelled or skipped after it.
             result.error_message = outputs_error ? *outputs_error
-                : first_failure ? result.step_results[*first_failure].error_message
+                : failed ? failed->error_message
                 : std::string("Cancelled");
             // Cancelled only if the cancel came first: a run that failed and
             // was cancelled afterwards (say, while siblings stopped) failed.
             // A step's own failure after a user cancel keeps its error (and
             // breaker effect), but the run was cancelled.
             result.cancelled = !outputs_error &&
-                               (!first_failure || cancel_came_first ||
-                                result.step_results[*first_failure].failure == StepFailure::Cancelled);
+                               (!failed || cancel_came_first || failed->failure == StepFailure::Cancelled);
             if (definition.rollback != RollbackStrategy::None && !completion_order.empty()) {
+                std::vector<RollbackItem> items;
+                items.reserve(completion_order.size());
+                for (const auto& ref : completion_order) {
+                    items.push_back({&ref.list->results[ref.index], &ref.list->executed_params[ref.index],
+                                     key_id(*ref.list, ref.index), capitalized(label(*ref.list, ref.index))});
+                }
                 // A user cancel (the run's own token) still rolls back; only a
                 // server shutdown (the engine token) skips it.
-                roll_back(definition, result, completion_order, executed_params,
-                          options_.cancel.stop_requested(), key_run_id, secret_values);
+                roll_back(definition, items, options_.cancel.stop_requested(), key_run_id, secret_values);
             }
         }
+
+        // One flat list, depth first in definition order, a block before its
+        // children; a workflow without blocks gives exactly one entry per step.
+        std::function<void(ListRun&)> emit = [&](ListRun& l) {
+            for (size_t i = 0; i < l.results.size(); ++i) {
+                auto& r = l.results[i];
+                if (has_blocks) r.path = l.path_prefix + std::to_string(i);
+                result.step_results.push_back(std::move(r));
+                if (l.child[i]) emit(*l.child[i]);
+            }
+        };
+        emit(top);
 
         return result;
     }
 
     void WorkflowEngine::roll_back(const WorkflowDefinition& definition,
-                                   WorkflowResult& result,
-                                   const std::vector<size_t>& completion_order,
-                                   const std::vector<Orcha::Json>& executed_params,
+                                   std::vector<RollbackItem>& completion_order,
                                    bool shutting_down,
                                    const std::string& key_run_id,
                                    const std::shared_ptr<const Orcha::Json>& secret_values) {
@@ -1694,7 +2402,7 @@ namespace Orcha::Workflow {
 
         bool halted = false;
         for (auto it = completion_order.rbegin(); it != completion_order.rend(); ++it) {
-            auto& step_result = result.step_results[*it];
+            auto& step_result = *it->result;
             StepRollback rollback;
 
             if (shutting_down) {
@@ -1709,13 +2417,13 @@ namespace Orcha::Workflow {
                 rollback.status = StepRollback::Status::NotSupported;
             } else {
                 try {
-                    const EngineStepHost host(step_result.command_name, *it, logger_, secret_values);
+                    const EngineStepHost host(step_result.command_name, it->label, logger_, secret_values);
                     const Core::ExecutionControl control(options_.cancel, std::nullopt,
                                                          std::max(1, step_result.attempts),
-                                                         step_key(key_run_id, *it, step_result.command_name,
+                                                         step_key(key_run_id, it->key_id, step_result.command_name,
                                                                   "rollback"),
                                                          options_.max_step_output_bytes, &host);
-                    cmd->rollback_with_control(executed_params[*it], step_result.output, control);
+                    cmd->rollback_with_control(*it->params, step_result.output, control);
                     rollback.status = StepRollback::Status::RolledBack;
                 } catch (const std::exception& ex) {
                     rollback.status = StepRollback::Status::Failed;
@@ -1728,7 +2436,9 @@ namespace Orcha::Workflow {
 
             if (rollback.status == StepRollback::Status::Failed) {
                 if (logger_) {
-                    logger_->warn("Rollback of step " + std::to_string(*it + 1) + " (" +
+                    std::string what = it->label;   // "Step 3" -> "step 3"
+                    if (!what.empty() && what[0] >= 'A' && what[0] <= 'Z') what[0] = static_cast<char>(what[0] - 'A' + 'a');
+                    logger_->warn("Rollback of " + what + " (" +
                                   step_result.command_name + ") failed: " + masked(rollback.message));
                 }
                 halted = definition.rollback == RollbackStrategy::Reverse;
@@ -1810,36 +2520,34 @@ namespace Orcha::Workflow {
         return result;
     }
 
-    std::string WorkflowEngine::step_key(const std::string& key_run_id, size_t index,
+    std::string WorkflowEngine::step_key(const std::string& key_run_id, const std::string& step_id,
                                          const std::string& command, std::string_view purpose) const {
         static const std::string process_secret = random_idempotency_secret();
         const std::string& secret = options_.idempotency_secret.empty() ? process_secret
                                                                        : options_.idempotency_secret;
-        std::string key = idempotency_key(secret, key_run_id, std::to_string(index + 1), command, purpose);
+        std::string key = idempotency_key(secret, key_run_id, step_id, command, purpose);
         if (logger_) {
             // The only place a key can be traced back to its run and step.
             logger_->debug("Idempotency key " + key + " = run " + key_run_id + " step " +
-                           std::to_string(index + 1) + " (" + command + ", " + std::string(purpose) + ")");
+                           step_id + " (" + command + ", " + std::string(purpose) + ")");
         }
         return key;
     }
 
-    void WorkflowEngine::log_step_start(const WorkflowStep& step, int index) {
+    void WorkflowEngine::log_step_start(const WorkflowStep& step, const std::string& label) {
         if (logger_) {
-            logger_->debug("Starting step " + std::to_string(index + 1) +
+            logger_->debug("Starting " + label +
                           ": " + step.command_name +
                           (step.parallel ? " (parallel)" : ""));
         }
     }
 
-    void WorkflowEngine::log_step_complete(const WorkflowStepResult& result, int index) {
+    void WorkflowEngine::log_step_complete(const WorkflowStepResult& result, const std::string& label) {
         if (logger_) {
             if (result.success) {
-                logger_->debug("Step " + std::to_string(index + 1) +
-                              " completed successfully");
+                logger_->debug(label + " completed successfully");
             } else {
-                logger_->warn("Step " + std::to_string(index + 1) +
-                             " failed: " + masked(result.error_message));
+                logger_->warn(label + " failed: " + masked(result.error_message));
             }
         }
     }

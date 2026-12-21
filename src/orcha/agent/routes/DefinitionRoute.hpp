@@ -14,13 +14,27 @@
 // is not validated as a workflow here (the editor converts half-written
 // definitions); saving a job does that.
 //
+//   POST /api/definitions/validate
+//     body: a definition as YAML or JSON
+//     200:  { "valid": true, "activities": N }
+//           { "valid": false, "errors": [{ "message", "path"? }] }
+//     400:  the body is not YAML/JSON or not a mapping
+//
+// Runs the same checks as saving a job or POST /workflow
+// (WorkflowDefinition::from_json: keys, types, expressions, placeholder scope).
+// "path" is the definition location the error names ("steps[2].then[0]"), so
+// the designer can show it on that activity. One error for now (the parser
+// stops at the first); the list leaves room for more.
+//
 
 #pragma once
 
 #include "../IRouteHandler.hpp"
 #include "../HttpBody.hpp"
 #include "../HttpJson.hpp"
+#include "../../workflow/IWorkflowEngine.hpp"
 
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -29,16 +43,26 @@ namespace Orcha::Agent::Routes {
     class DefinitionRoute : public IRouteHandler {
     public:
         static constexpr const char* kConvertPath = "/api/definitions/convert";
+        static constexpr const char* kValidatePath = "/api/definitions/validate";
 
         [[nodiscard]] bool can_handle(
             const std::string& method, const std::string& path) const override {
             (void)method;
-            return path == kConvertPath;
+            return path == kConvertPath || path == kValidatePath;
+        }
+
+        /// The first definition location ("steps[2].then[0].if") in @p message.
+        static std::string error_path(const std::string& message) {
+            static const std::regex location(R"(steps\[\d+\](?:(?:\.[A-Za-z_]+)|(?:\[\d+\]))*)");
+            std::smatch m;
+            return std::regex_search(message, m, location) ? m.str(0) : std::string();
         }
 
         [[nodiscard]] HttpResponse handle(const HttpRequest& request) override {
+            const bool validate = request.path == kValidatePath;
             if (request.method != "POST") {
-                return reply_error(status::MethodNotAllowed, "Use POST /api/definitions/convert");
+                return reply_error(status::MethodNotAllowed,
+                                   std::string("Use POST ") + (validate ? kValidatePath : kConvertPath));
             }
             const auto content_type = request.header("Content-Type").value_or("");
             if (!is_yaml_media_type(content_type) && !is_json_media_type(content_type)) {
@@ -57,6 +81,25 @@ namespace Orcha::Agent::Routes {
                                    "A definition must be a mapping (an object with 'steps')");
             }
 
+            if (validate) {
+                Orcha::Json out = Orcha::Json::object();
+                try {
+                    // from_json leaves this to run time; saving a job checks it first.
+                    if (!definition.contains("steps") || !definition.at("steps").is_array()) {
+                        throw std::invalid_argument("A definition must contain a 'steps' array");
+                    }
+                    const auto def = Workflow::WorkflowDefinition::from_json(Orcha::Json(definition));
+                    out["valid"] = true;
+                    out["activities"] = Workflow::count_activities(def.steps);
+                } catch (const std::exception& ex) {
+                    Orcha::Json error = {{"message", ex.what()}};
+                    if (auto where = error_path(ex.what()); !where.empty()) error["path"] = where;
+                    out["valid"] = false;
+                    out["errors"] = Orcha::Json::array({std::move(error)});
+                }
+                return reply_json(status::OK, out);
+            }
+
             nlohmann::ordered_json out = nlohmann::ordered_json::object();
             try {
                 out["yaml"] = Utils::json_to_yaml(definition);
@@ -70,7 +113,9 @@ namespace Orcha::Agent::Routes {
         [[nodiscard]] std::vector<RouteInfo> get_routes() const override {
             return {
                 {.method = "POST", .path = kConvertPath,
-                 .description = "Convert a workflow definition between JSON and YAML"}
+                 .description = "Convert a workflow definition between JSON and YAML"},
+                {.method = "POST", .path = kValidatePath,
+                 .description = "Check a workflow definition; errors carry the location they name"}
             };
         }
     };

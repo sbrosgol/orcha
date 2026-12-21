@@ -370,6 +370,40 @@ namespace Orcha::Tests {
         std::cout << "[PASS] test_yaml_media_types\n";
     }
 
+    inline void test_definition_validate_route() {
+        using namespace yaml_tests;
+        Agent::Routes::DefinitionRoute route;
+        const std::string path = "/api/definitions/validate";
+        ORCHA_ASSERT(route.can_handle("POST", path));
+        const auto body_of = [](const Agent::HttpResponse& r) { return Json::parse(r.body); };
+
+        auto ok = route.handle(request("POST", path, "application/yaml",
+            "steps:\n  - name: a\n    command: echo\n  - if: \"steps.a.output.echoed == 'x'\"\n    then:\n      - command: echo\n"));
+        ORCHA_ASSERT_EQ(ok.status, Agent::status::OK);
+        ORCHA_ASSERT_EQ(body_of(ok), (Json{{"valid", true}, {"activities", 3}}));
+
+        // An invalid definition is a 200 naming where the problem is.
+        auto bad = route.handle(request("POST", path, "application/json",
+            R"({"steps":[{"command":"echo"},{"if":"true","then":[{"command":"echo","params":{"m":"{{steps.nope.output}}"}}]}]})"));
+        ORCHA_ASSERT_EQ(bad.status, Agent::status::OK);
+        const auto b = body_of(bad);
+        ORCHA_ASSERT_EQ(b.at("valid"), Json(false));
+        ORCHA_ASSERT_EQ(b.at("errors").size(), static_cast<size_t>(1));
+        ORCHA_ASSERT_EQ(b.at("errors")[0].at("path"), Json("steps[1].then[0]"));
+        ORCHA_ASSERT(b.at("errors")[0].at("message").get<std::string>().find("Activity 1.then.0") != std::string::npos);
+
+        auto syntax = route.handle(request("POST", path, "application/json", R"({"steps":[{"if":"1 ===","then":[]}]})"));
+        ORCHA_ASSERT_EQ(body_of(syntax).at("errors")[0].at("path"), Json("steps[0].if"));
+        // A message naming no location has no path.
+        auto nosteps = route.handle(request("POST", path, "application/json", R"({"steps":"x"})"));
+        ORCHA_ASSERT_EQ(body_of(nosteps).at("valid"), Json(false));
+        ORCHA_ASSERT_FALSE(body_of(nosteps).at("errors")[0].contains("path"));
+        // Not a definition at all: 400, as for convert.
+        ORCHA_ASSERT_EQ(route.handle(request("POST", path, "application/json", "[1]")).status, Agent::status::BadRequest);
+        ORCHA_ASSERT_EQ(route.handle(request("GET", path, "application/json", "")).status, Agent::status::MethodNotAllowed);
+        std::cout << "[PASS] test_definition_validate_route\n";
+    }
+
     inline void test_definition_convert_route() {
         using namespace yaml_tests;
         Agent::Routes::DefinitionRoute route;
@@ -486,6 +520,7 @@ namespace Orcha::Tests {
         test_yaml_large_inputs_are_bounded_and_linear();
         test_yaml_media_types();
         test_definition_convert_route();
+        test_definition_validate_route();
         test_job_api_accepts_yaml_bodies();
     }
 

@@ -95,6 +95,8 @@ add_library(workflow STATIC
         workflow/IWorkflowEngine.hpp
         workflow/IdempotencyKey.cpp
         workflow/IdempotencyKey.hpp
+        workflow/Expression.cpp
+        workflow/Expression.hpp
 )
 # OpenSSL: HMAC for step idempotency keys (IdempotencyKey.hpp does not include it).
 target_link_libraries(workflow PUBLIC core utils logger PRIVATE yaml_json OpenSSL::Crypto)

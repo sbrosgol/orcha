@@ -12,6 +12,7 @@
 #include "../core/Json.hpp"
 #include "../utils/ILogger.hpp"
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <future>
 #include <stop_token>
@@ -59,6 +60,13 @@ namespace Orcha::Workflow {
             std::vector<std::string> secrets; ///< from {{secrets.<name>}}
         };
 
+        /// Where step placeholders find their results: by 1-based position
+        /// ({{stepN}}) and by name ({{steps.<name>}}); nullptr = no such step.
+        struct Lookup {
+            std::function<const WorkflowStepResult*(size_t)> by_position;
+            std::function<const WorkflowStepResult*(const std::string&)> by_name;
+        };
+
         /**
          * @brief Collect every step referenced by placeholders in @p input.
          */
@@ -86,10 +94,19 @@ namespace Orcha::Workflow {
             bool typed_steps = false,
             const Orcha::Json& secrets = Orcha::Json(nullptr));
 
+        /// resolve() with results found through @p lookup (a nested
+        /// activity's scope, docs/wf-phase2-composite-activities.md §4.3).
+        [[nodiscard]] static Orcha::Json resolve(
+            const Orcha::Json& input,
+            const Lookup& lookup,
+            const Orcha::Json& inputs,
+            bool typed_steps,
+            const Orcha::Json& secrets);
+
     private:
         [[nodiscard]] static std::string resolve_string(
             const std::string& input,
-            const std::vector<WorkflowStepResult>& previous_results,
+            const Lookup& lookup,
             const Orcha::Json& inputs,
             const Orcha::Json& secrets);
 
@@ -210,19 +227,27 @@ namespace Orcha::Workflow {
             int step_index,
             const Core::ExecutionControl& control);
 
+        /// A command activity that succeeded, for rollback.
+        struct RollbackItem {
+            WorkflowStepResult* result;
+            const Orcha::Json* params;   ///< the resolved parameters it ran with
+            std::string key_id;          ///< see step_key()
+            std::string label;           ///< "Step 3", "Activity 2.then.0" (logs)
+        };
+        /// Rolls back @p completion_order (oldest first) in reverse.
         void roll_back(const WorkflowDefinition& definition,
-                       WorkflowResult& result,
-                       const std::vector<size_t>& completion_order,
-                       const std::vector<Orcha::Json>& executed_params,
+                       std::vector<RollbackItem>& completion_order,
                        bool shutting_down,
                        const std::string& key_run_id,
                        const std::shared_ptr<const Orcha::Json>& secret_values);
-        /// ExecutionControl::idempotency_key() of step @p index (0-based).
-        [[nodiscard]] std::string step_key(const std::string& key_run_id, size_t index,
+        /// ExecutionControl::idempotency_key() of an activity: @p step_id is
+        /// the 1-based index of a top-level step (as before blocks existed,
+        /// so keys do not change) or the path of a nested one ("2.then.0").
+        [[nodiscard]] std::string step_key(const std::string& key_run_id, const std::string& step_id,
                                            const std::string& command, std::string_view purpose) const;
 
-        void log_step_start(const WorkflowStep& step, int index);
-        void log_step_complete(const WorkflowStepResult& result, int index);
+        void log_step_start(const WorkflowStep& step, const std::string& label);
+        void log_step_complete(const WorkflowStepResult& result, const std::string& label);
 
         std::shared_ptr<Core::ICommandRegistry> registry_;
         std::shared_ptr<IStepExecutor> executor_;

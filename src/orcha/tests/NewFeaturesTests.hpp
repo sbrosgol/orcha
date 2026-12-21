@@ -25,6 +25,7 @@
 #include "WorkflowIoTests.hpp"
 #include "SensitiveInputsTests.hpp"
 #include "SecretsTests.hpp"
+#include "CompositeTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -329,6 +330,7 @@ server:
         run_workflow_io_tests();
         run_sensitive_inputs_tests();
         run_secrets_tests();
+        run_composite_tests();
 
         // Async runs
         run_run_queue_tests();

@@ -226,6 +226,7 @@ namespace Orcha::Agent::Routes {
             schemas["JobInput"]         = schema_job_input();
             schemas["JobsList"]         = schema_jobs_list();
             schemas["DefinitionConversion"] = schema_definition_conversion();
+            schemas["DefinitionValidation"] = schema_definition_validation();
             schemas["SetupStatus"]      = schema_setup_status();
             schemas["SetupRequest"]     = schema_setup_request();
             schemas["RunRecord"]        = schema_run_record();
@@ -336,10 +337,40 @@ namespace Orcha::Agent::Routes {
             rp["retry_on"] = retry_on;
             retry["properties"] = rp;
             props["retry"] = retry;
+            // Composite activities (blocks): an item without "command" that
+            // has exactly one of if / switch / sequence / fail.
+            const auto list = [&](const std::string& desc) {
+                value l = type_with_desc("array", desc);
+                l["items"] = ref("WorkflowStep");
+                return l;
+            };
+            props["if"] = type_with_desc("string",
+                "Block: a condition (expression, e.g. \"steps.check.output.status == 200\"); runs 'then' "
+                "when true, else 'else'");
+            props["then"] = list("if: activities run when the condition is true");
+            props["else"] = list("if: activities run when it is false (optional)");
+            props["switch"] = type_with_desc("string",
+                "Block: a value (expression); runs the first case whose 'when' equals it, else 'default'. "
+                "No match and no default fails the block");
+            value cases = type_with_desc("array", "switch: the cases, in order");
+            value case_item = type_of("object");
+            case_item["additionalProperties"] = false;
+            case_item["required"] = value::array({"when", "steps"});
+            case_item["properties"] = value::object({
+                {"when", type_with_desc("string", "A scalar, or an array of scalars, compared as JSON (1 == 1.0)")},
+                {"steps", list("Activities run for this case")}});
+            case_item["properties"]["when"].erase("type");
+            cases["items"] = case_item;
+            cases["minItems"] = 1;
+            props["cases"] = cases;
+            props["default"] = list("switch: activities run when no case matches (optional; [] for none)");
+            props["sequence"] = list("Block: activities run in order");
+            props["fail"] = type_with_desc("string", "Block: fail with this message (placeholders allowed)");
+            props["description"] = type_with_desc("string", "Free text (blocks)");
+            s["description"] = "A command step (has 'command'), or a block: an item without 'command' with exactly "
+                               "one of if, switch, sequence, fail. Blocks refuse unknown keys and do not take "
+                               "timeout_ms, parallel or retry yet.";
             s["properties"] = props;
-            value req = value::array();
-            req[0] = "command";
-            s["required"] = req;
             return s;
         }
 
@@ -417,7 +448,15 @@ namespace Orcha::Agent::Routes {
             props["output"] = type_of("object");
             props["error_message"] = type_of("string");
             props["command"] = type_of("string");
-            props["step"] = type_with_desc("integer", "0-based step index");
+            props["step"] = type_with_desc("integer", "0-based step index (top-level entries only)");
+            props["path"] = type_with_desc("string",
+                "Where the activity is (\"2\", \"2.then.0\", \"3.cases.1.steps.0\"); on every entry of a workflow "
+                "with blocks. Entries are depth first, a block before its contents");
+            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence or fail (no output)");
+            props["branch"] = type_with_desc("string",
+                "if/switch entries: the branch taken (then, else, a case index, default; null: an if without "
+                "else ran nothing)");
+            props["branch"].erase("type");
             props["name"] = type_with_desc("string", "Step name, if set");
             value rollback = ref("StepRollback");
             rollback["description"] = "Present when the run failed and \"rollback\" was set";
@@ -940,6 +979,7 @@ namespace Orcha::Agent::Routes {
             paths["/api/jobs/{id}/run"]         = path_job_run();
             paths["/api/jobs/{id}/runs"]        = path_job_runs();
             paths["/api/definitions/convert"]   = path_definition_convert();
+            paths["/api/definitions/validate"]  = path_definition_validate();
 
             // Admin: runs
             paths["/api/runs"]                  = path_runs_collection();
@@ -1125,6 +1165,50 @@ namespace Orcha::Agent::Routes {
             op["responses"] = responses;
             path["post"] = op;
             return path;
+        }
+
+        static Orcha::Json path_definition_validate() {
+            using value = Orcha::Json;
+            value path = value::object();
+            value op = value::object();
+            op["summary"] = "Check a workflow definition";
+            op["description"] =
+                "Runs the checks of saving a job or POST /workflow (keys, types, block structure, "
+                "expressions, placeholder scope) without saving or running anything. An invalid "
+                "definition is still a 200: valid is false and each error carries the definition "
+                "location it names (path, e.g. steps[2].then[0]) when there is one.";
+            op["tags"] = tag("Jobs");
+            op["security"] = basic_auth_security();
+            op["requestBody"] = json_or_yaml_body("WorkflowRequest");
+            value responses = value::object();
+            responses["200"] = json_response("Whether the definition is valid, and why not", "DefinitionValidation");
+            responses["400"] = error_response("Invalid YAML or JSON, or not a mapping");
+            responses["401"] = error_response("Unauthorized");
+            responses["413"] = error_response("Body larger than 512 KB");
+            responses["415"] = error_response("Not YAML or JSON");
+            op["responses"] = responses;
+            path["post"] = op;
+            return path;
+        }
+
+        static Orcha::Json schema_definition_validation() {
+            using value = Orcha::Json;
+            value s = type_of("object");
+            value props = value::object();
+            props["valid"] = type_of("boolean");
+            props["activities"] = type_with_desc("integer",
+                "Valid definitions: activities in all, blocks and their contents included (counted against workflow.max_steps)");
+            value err = type_of("object");
+            err["properties"] = value::object({
+                {"message", type_of("string")},
+                {"path", type_with_desc("string", "Where in the definition, e.g. steps[1].then[0].if")}});
+            err["required"] = value::array({"message"});
+            value errors = type_with_desc("array", "Invalid definitions: the errors found");
+            errors["items"] = err;
+            props["errors"] = errors;
+            s["properties"] = props;
+            s["required"] = value::array({"valid"});
+            return s;
         }
 
         static Orcha::Json path_setup() {

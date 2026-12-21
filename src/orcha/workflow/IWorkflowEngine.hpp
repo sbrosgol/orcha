@@ -21,6 +21,8 @@
 
 namespace Orcha::Workflow {
 
+    class Expression;
+
     /**
      * @enum StepFailure
      * @brief Why a step failed. Decides whether the failure counts against the
@@ -130,12 +132,32 @@ namespace Orcha::Workflow {
         int attempts = 0;
         /// The retried (non-final) failed attempts, oldest first.
         std::vector<FailedAttempt> failed_attempts;
+        /// Where the activity is in the definition ("2.then.0"); set on every
+        /// entry of a definition that has blocks, empty (not serialized) otherwise.
+        std::string path;
+        /// Block kind ("sequence", "if", "switch", "fail"); empty for a command.
+        std::string kind;
+        /// if/switch: the branch taken ("then", "else", a case index, "default",
+        /// or null when an if without else did not run anything).
+        std::optional<Json> branch;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
             obj["success"] = success;
             obj["error_message"] = error_message;
-            obj["output"] = output;
+            // A block's output is derived from its children (not stored twice).
+            if (kind.empty()) {   // blocks, fail included, have no output of their own
+                obj["output"] = output;
+            }
+            if (!path.empty()) {
+                obj["path"] = path;
+            }
+            if (!kind.empty()) {
+                obj["kind"] = kind;
+            }
+            if (branch) {
+                obj["branch"] = *branch;
+            }
             if (!command_name.empty()) {
                 obj["command"] = command_name;
             }
@@ -215,6 +237,17 @@ namespace Orcha::Workflow {
      * @struct WorkflowStep
      * @brief Definition of a single workflow step.
      */
+    /// What an activity is (docs/wf-phase2-composite-activities.md §2).
+    enum class ActivityKind {
+        Command,    ///< a command step ("command")
+        Sequence,   ///< "sequence": run a list
+        If,         ///< "if" / "then" / "else"
+        Switch,     ///< "switch" / "cases" / "default"
+        Fail        ///< "fail": fail with a message
+    };
+
+    struct SwitchCase;
+
     struct WorkflowStep {
         std::string command_name;
         Json params;
@@ -222,7 +255,44 @@ namespace Orcha::Workflow {
         std::optional<std::string> name;  // Optional step name for reference
         std::optional<std::int64_t> timeout_ms;  // Per-step limit; <= 0 means none
         std::optional<RetryPolicy> retry;        // Per attempt: timeout_ms applies to each
+
+        // Composite activities (Phase 2). Only an item without "command" is
+        // a block; a command step keeps kind Command whatever else it carries.
+        ActivityKind kind = ActivityKind::Command;
+        /// if / switch: the condition or value (parsed once, at from_json).
+        std::shared_ptr<const Expression> condition;
+        /// sequence: its list; if: "then".
+        std::vector<WorkflowStep> body;
+        /// if: "else" (has_else tells an absent else from an empty one).
+        std::vector<WorkflowStep> else_body;
+        bool has_else = false;
+        /// switch: the cases, in order, and "default".
+        std::vector<SwitchCase> cases;
+        std::optional<std::vector<WorkflowStep>> default_body;
+        /// fail: the message (a string; placeholders are resolved as text).
+        Json fail_message;
+
+        [[nodiscard]] bool is_block() const { return kind != ActivityKind::Command; }
     };
+
+    /// One "cases" entry of a switch: runs when the value equals one of
+    /// @p values (scalars, compared as JSON; 1 == 1.0).
+    struct SwitchCase {
+        std::vector<Json> values;
+        std::vector<WorkflowStep> steps;
+    };
+
+    /// The block kind's name in results and messages ("if"); "" for a command.
+    [[nodiscard]] const char* activity_kind_name(ActivityKind kind);
+
+    /// Most "when" values one switch may list, all cases together.
+    constexpr size_t kMaxSwitchValues = 256;
+
+    /// Activities in @p steps, blocks and everything inside them included.
+    [[nodiscard]] size_t count_activities(const std::vector<WorkflowStep>& steps);
+
+    /// Deepest block nesting accepted in a definition.
+    inline constexpr int kMaxBlockDepth = 32;
 
     /**
      * @struct WorkflowInput
@@ -288,6 +358,8 @@ namespace Orcha::Workflow {
         /// "outputs": names to values that may hold placeholders, evaluated
         /// once after every step succeeded; nullopt = none declared.
         std::optional<Json> outputs;
+        /// Whether any item is a block (then every result entry has a path).
+        bool has_blocks = false;
 
         /**
          * @brief Build from JSON.

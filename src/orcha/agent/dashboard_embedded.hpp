@@ -506,12 +506,18 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
                             background:color-mix(in srgb,var(--panel) 90%,var(--accent)); color:var(--accent); font-weight:600; font-size:13px; }
     .def-field.dropping .drop-hint { display:flex; }
     .step-card { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; background:var(--panel); }
-    .step-card .shd { display:flex; align-items:center; gap:8px; padding:8px 10px 8px 12px; border-bottom:1px solid var(--line); background:var(--panel-2); border-radius:8px 8px 0 0; }
+    .step-card .shd { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px 8px 12px; border-bottom:1px solid var(--line); background:var(--panel-2); border-radius:8px 8px 0 0; }
     .step-card .shd .n { width:22px; height:22px; border-radius:6px; background:var(--accent-soft); color:var(--accent);
                          font:600 11.5px var(--mono); display:flex; align-items:center; justify-content:center; }
     .step-card .shd .cmd { font-weight:600; font-family:var(--mono); font-size:12.5px; }
     .step-card .shd .sp { flex:1; }
     .step-card .sbd { padding:12px; }
+    .step-card.block .shd .n { background:var(--panel); color:var(--fg-2); border:1px solid var(--line); }
+    .step-card .btree { margin:0; padding-left:18px; font-size:12.5px; color:var(--fg-2); }
+    .step-card .btree li { margin:2px 0; }
+    .step-card .btree .bk { font-family:var(--mono); color:var(--fg); }
+    .step-card .btree .lbl { color:var(--muted); font-size:11.5px; }
+    .outcard.nested { margin-left:calc(var(--depth, 1) * 18px); }
     .step-card .param { display:grid; grid-template-columns:140px minmax(0,1fr); gap:10px; align-items:start; margin-bottom:8px; }
     .step-card .param:last-child { margin-bottom:0; }
     .step-card .param .pname { font-size:12.5px; color:var(--fg-2); padding-top:7px; font-family:var(--mono); }
@@ -1922,6 +1928,16 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     }
     const failedRollbacks = (steps) => steps.filter(s=>s.rollback && s.rollback.status==='failed').length;
 
+    // "2.cases.1.steps.0" -> "3 › case 2 › 1": 1-based like the step numbers.
+    function displayPath(path){
+      const seg=path.split('.'), out=[String(Number(seg[0])+1)];
+      for(let k=1;k<seg.length;k++){
+        const t=seg[k];
+        if(t==='cases'){ out.push('case '+(Number(seg[k+1])+1)); k+=2; continue; }   // skip index and "steps"
+        if(/^\d+$/.test(t)) out.push(String(Number(t)+1)); else out.push(t);
+      }
+      return out.join(' › ');
+    }
     function renderRunOutput(run){
       const el=$('runOutput'); if(!el) return;
       el.dataset.run = run ? run.id : ''; el.dataset.status = run ? run.status : '';
@@ -1958,22 +1974,42 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const rbFailed=failedRollbacks(steps);
       const rbAlert = rbFailed ? `<div class="alert err">${icon('undo')}<span>Rollback failed for ${rbFailed} step${rbFailed===1?'':'s'}. The changes they made may still be in place; check them before re-running.</span></div>` : '';
       const defSteps=(state.currentJob && state.currentJob.definition && state.currentJob.definition.steps) || [];
-      el.innerHTML=head+runErr+rbAlert+io+steps.map((s,i)=>{
+      // With blocks every entry has a path ("2.then.0"): top-level entries keep
+      // their step number (and the flow chart's card ids), nested ones indent.
+      const withPaths = steps.some(x=>x && typeof x.path==='string');
+      el.innerHTML=head+runErr+rbAlert+io+steps.map((s,idx)=>{
+        const path = withPaths && typeof s.path==='string' ? s.path : null;
+        const nested = path!==null && path.includes('.');
+        const i = path===null ? idx : (Number.isInteger(s.step) ? s.step : idx);
+        const depth = nested ? (path.match(/\.(then|else|sequence|default|steps)\./g)||[]).length : 0;
+        const cardId = nested ? 'out-path-'+path : 'out-step-'+i;
+        const idxLabel = nested ? displayPath(path) : String(i+1);
+        const idxTitle = nested ? ` title="Activity ${esc(path)} (as in server messages)"` : '';
+        const nestCls = nested ? ` nested" style="--depth:${depth}` : '';
         const rb=rollbackInfo(s.rollback);
         // A step that never started is marked "skipped" with the reason; runs
         // recorded before that marker existed show it as an empty entry.
         const outcome = stepOutcome(s);
         if(outcome==='skipped'){
-          const d=defSteps[i]||{};
-          const nm=s.name||d.name, cmd=s.command||d.command;
+          const d=(nested ? null : defSteps[i]) || {};
+          const nm=s.name||d.name, cmd=s.command||d.command||s.kind;
           const why=s.error_message || 'This step did not start: the run ended before it.';
-          return `<details class="outcard" id="out-step-${i}"><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
+          return `<details class="outcard${nestCls}" id="${esc(cardId)}"><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
             <strong title="${esc(nm||cmd||'step')}">${esc(nm||cmd||'step')}</strong>${nm?`<span class="mono muted">${esc(cmd||'')}</span>`:''}
             <span class="sbadges"><span class="badge skipped">not run</span></span></summary><div class="note">${esc(why)}</div></details>`;
         }
         // Cancelled (by the user, or because another step failed) is an outcome, not the step's own error.
         const cancelled = outcome==='cancelled';
         const ok=!!s.success, open = (!cancelled && (!ok || steps.length<=3)) || (rb && s.rollback.status==='failed');
+        // A block (not fail): its outcome and the branch it took; its output
+        // is that of its last activity, shown on that entry.
+        if(s.kind && s.kind!=='fail'){
+          const br = s.branch===undefined ? '' : s.branch===null ? 'nothing ran' : typeof s.branch==='number' ? 'case '+(s.branch+1) : String(s.branch);
+          const bbody = (!ok && s.error_message) ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '';
+          return `<details class="outcard${nestCls}" id="${esc(cardId)}"${!ok&&!cancelled?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
+            <strong title="${esc(s.name||s.kind)}">${esc(s.name||s.kind)}</strong>${s.name?`<span class="mono muted">${esc(s.kind)}</span>`:''}
+            <span class="sbadges">${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
+        }
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
         const rbLine = (rb && s.rollback.message) ? `<div class="rb${s.rollback.status==='failed'?' err':''}">${icon('undo')}<span>${esc(rb[1][0].toUpperCase()+rb[1].slice(1))}: ${esc(s.rollback.message)}</span></div>` : '';
@@ -1986,8 +2022,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
             `<li>#${esc(String(a.attempt))} ${a.failure==='timeout'?'timed out':'failed'}${Number.isFinite(a.duration_ms)?` after ${esc(fmtMs(a.duration_ms))}`:''}${a.error?`: ${esc(a.error)}`:''}${Number.isFinite(a.delay_ms)&&a.delay_ms>0?` · retried after ${esc(fmtMs(a.delay_ms))}`:''}</li>`).join('')}</ul></div>` : '';
         const outLabel = attempts && (out || ok) ? `<div class="note">Output of attempt ${esc(String(attempts))}</div>` : '';
         const body=(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+attemptsLine+rbLine+outLabel+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
-        return `<details class="outcard" id="out-step-${i}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
-          <strong title="${esc(s.name||s.command||'step')}">${esc(s.name||s.command||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||'')}</span>`:''}
+        return `<details class="outcard${nestCls}" id="${esc(cardId)}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
+          <strong title="${esc(s.name||s.command||s.kind||'step')}">${esc(s.name||s.command||s.kind||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||s.kind||'')}</span>`:''}
           <span class="sbadges">${attemptsBadge}${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
       }).join('');
     }
@@ -2334,6 +2370,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     // over untouched so saving from the visual tab never drops them.
     function visualToJson(){
       const steps = editorVisual.map(s=>{
+        if(s.block) return s.raw;   // blocks are edited in JSON/YAML and kept whole
         const o={};
         if(s.name) o.name=s.name;
         o.command=s.command;
@@ -2408,7 +2445,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(!parsed || !Array.isArray(parsed.steps)) return {ok:false, err:'Expected an object with a "steps" array.'};
       if(parsed.steps.some(s=>!s || typeof s!=='object' || Array.isArray(s))) return {ok:false, err:'Every step must be an object.'};
       editorDefExtra = splitFields(parsed, ['steps']);
-      editorVisual = parsed.steps.map(s=>({
+      editorVisual = parsed.steps.map(s=> isBlockItem(s) ? { block:true, raw:s, name:s.name||'' } : ({
         name: s.name || '',
         command: s.command || '',
         params: (s.params && typeof s.params==='object' && !Array.isArray(s.params)) ? s.params : {},
@@ -2418,6 +2455,65 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       return {ok:true};
     }
 
+    // Composite activities (Phase 2): only an item without "command" is a block.
+    const BLOCK_KEYS=['sequence','if','switch','fail','branches','foreach','while','try'];
+    const isBlockItem = s => !!s && typeof s==='object' && !Array.isArray(s) && !('command' in s) && BLOCK_KEYS.some(k=>k in s);
+    const blockKind = s => BLOCK_KEYS.find(k=>k in s) || '';
+    const listLen = l => Array.isArray(l) ? l.length : 0;
+    const plural = (n, one, many) => `${n} ${n===1?one:(many||one+'s')}`;
+    // One line per activity, nested lists indented (read-only).
+    function blockTree(list, depth){
+      if(!Array.isArray(list) || !list.length) return '<ul class="btree"><li class="lbl">(empty)</li></ul>';
+      if(depth>6) return '<ul class="btree"><li class="lbl">…</li></ul>';
+      return '<ul class="btree">'+list.map(it=>{
+        if(!isBlockItem(it)) return `<li><span class="bk">${esc((it&&it.command)||'(no command)')}</span>${it&&it.name?` <span class="lbl">${esc(it.name)}</span>`:''}</li>`;
+        return `<li>${blockSummary(it)}${blockChildren(it, depth+1)}</li>`;
+      }).join('')+'</ul>';
+    }
+    function blockSummary(b, noName){
+      const k=blockKind(b), nm=(b.name && !noName)?` <span class="lbl">${esc(b.name)}</span>`:'';
+      if(k==='if') return `<span class="bk">if</span> <code>${esc(String(b.if))}</code>${nm}`;
+      if(k==='switch') return `<span class="bk">switch</span> <code>${esc(String(b.switch))}</code>${nm}`;
+      if(k==='fail') return `<span class="bk">fail</span> <span class="lbl">${esc(String(b.fail))}</span>`;
+      return `<span class="bk">${esc(k)}</span>${nm}`;
+    }
+    function blockChildren(b, depth){
+      const k=blockKind(b), part=(label, list)=>`<li><span class="lbl">${esc(label)}</span>${blockTree(list, depth)}</li>`;
+      if(k==='sequence') return blockTree(b.sequence, depth);
+      if(k==='if') return '<ul class="btree">'+part('then', b.then)+(b.else!==undefined?part('else', b.else):'')+'</ul>';
+      if(k==='switch') return '<ul class="btree">'+(Array.isArray(b.cases)?b.cases:[]).map(c=>part('when '+JSON.stringify(c&&c.when), c&&c.steps)).join('')+(b.default!==undefined?part('default', b.default):'')+'</ul>';
+      return '';
+    }
+    // Every if / switch expression in a block's subtree.
+    function blockConditions(b, depth){
+      const out=[]; if(!b || typeof b!=='object' || depth>40) return out;
+      if(Array.isArray(b)){ b.forEach(x=>out.push(...blockConditions(x, depth+1))); return out; }
+      if(!isBlockItem(b)) return out;
+      if(typeof b.if==='string') out.push(b.if);
+      if(typeof b.switch==='string') out.push(b.switch);
+      ['then','else','sequence','default'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      if(Array.isArray(b.cases)) b.cases.forEach(c=>out.push(...blockConditions(c && c.steps, depth+1)));
+      return out;
+    }
+    function renderBlockCard(s, i){
+      const b=s.raw, k=blockKind(b);
+      const count = k==='if' ? plural(listLen(b.then)+listLen(b.else),'activity','activities')
+                  : k==='switch' ? plural(listLen(b.cases),'case')+(b.default!==undefined?' + default':'')
+                  : k==='sequence' ? plural(listLen(b.sequence),'activity','activities') : '';
+      return `<div class="step-card block" data-step="${i}">
+        <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(k)}</span>
+          ${b.name?`<span class="muted" style="font-size:12px">${esc(b.name)}</span>`:''}
+          ${count?`<span class="tag">${esc(count)}</span>`:''}
+          <span class="badge plain" title="Blocks are edited in the JSON or YAML tab; the visual builder keeps them as they are">edit in JSON/YAML</span>
+          <span class="sp"></span>
+          <button type="button" class="btn ghost sm icon" data-act="up" data-i="${i}" ${i===0?'disabled':''} title="Move up" aria-label="Move block ${i+1} up">${icon('up')}</button>
+          <button type="button" class="btn ghost sm icon" data-act="down" data-i="${i}" ${i===editorVisual.length-1?'disabled':''} title="Move down" aria-label="Move block ${i+1} down">${icon('down')}</button>
+          <button type="button" class="btn ghost sm icon" data-act="del" data-i="${i}" title="Remove block" aria-label="Remove block ${i+1}">${icon('trash')}</button>
+        </div>
+        <div class="sbd">${blockSummary(b, true)}${blockChildren(b, 1)}</div>
+      </div>`;
+    }
+
     // Renderers --------------------------------------------------------------
     function renderVisual(){
       const host=$('defSteps');
@@ -2425,7 +2521,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         host.innerHTML = '<div class="empty-hint">No steps yet. Pick a command below and click <strong>Add step</strong>, or switch to the JSON tab.</div>';
         return;
       }
-      host.innerHTML = editorVisual.map((s,i)=>renderStepCard(s,i)).join('');
+      host.innerHTML = editorVisual.map((s,i)=> s.block ? renderBlockCard(s,i) : renderStepCard(s,i)).join('');
     }
     function renderStepCard(s, i){
       const m = manifests && manifests[s.command];
@@ -2496,6 +2592,20 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
 
     // Visual-tab event handling ---------------------------------------------
     function rerenderAndSync(){ renderVisual(); visualToJson(); }
+    // Keeps keyboard focus on the moved card (or the next one after a delete).
+    function refocus(act, i){
+      if(i<0) return;
+      const b=$('defSteps').querySelector(`button[data-act="${act}"][data-i="${i}"]`) || $('defSteps').querySelector(`.step-card[data-step="${i}"] button[data-act]:not([disabled])`);
+      if(b) b.focus();
+    }
+    // Activities inside a block (not counting the block itself).
+    function countActivities(b){
+      if(!b || typeof b!=='object') return 0;
+      const list = l => Array.isArray(l) ? l.reduce((n,x)=>n+1+(isBlockItem(x)?countActivities(x):0),0) : 0;
+      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default);
+      if(Array.isArray(b.cases)) b.cases.forEach(c=>{ n+=list(c && c.steps); });
+      return n;
+    }
     $('defSteps').addEventListener('input', ev=>{
       const t=ev.target;
       const i=parseInt(t.dataset.i,10);
@@ -2527,9 +2637,16 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const b=ev.target.closest('button[data-act]'); if(!b) return;
       const i=parseInt(b.dataset.i,10); if(isNaN(i)) return;
       const act=b.dataset.act;
-      if(act==='up' && i>0){ const t=editorVisual[i-1]; editorVisual[i-1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); }
-      else if(act==='down' && i<editorVisual.length-1){ const t=editorVisual[i+1]; editorVisual[i+1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); }
-      else if(act==='del'){ editorVisual.splice(i,1); rerenderAndSync(); }
+      if(act==='up' && i>0){ const t=editorVisual[i-1]; editorVisual[i-1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); refocus(i-1>0?'up':'down', i-1); }
+      else if(act==='down' && i<editorVisual.length-1){ const t=editorVisual[i+1]; editorVisual[i+1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); refocus(i+1<editorVisual.length-1?'down':'up', i+1); }
+      else if(act==='del'){
+        const it=editorVisual[i];
+        const remove=()=>{ editorVisual.splice(i,1); rerenderAndSync(); refocus('del', Math.min(i, editorVisual.length-1)); };
+        if(it && it.block && countActivities(it.raw)>0){
+          confirmDialog('Remove this '+blockKind(it.raw)+' block?', 'It holds '+plural(countActivities(it.raw),'activity','activities')+'. Blocks can only be built in the JSON or YAML tab; closing the editor without saving brings it back.', 'Remove block')
+            .then(ok=>{ if(ok) remove(); });
+        } else remove();
+      }
       else if(act==='kvadd'){
         // Objects can't hold duplicate empty keys, so at most one blank row is pending at a time.
         const pname=b.dataset.pname;
@@ -2932,13 +3049,19 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         for(let i=0;i<n;i++){ if(steps[i].name) nameToIndex[steps[i].name]=i; }
         const deps=Array.from({length:n},()=>new Set());
         for(let i=0;i<n;i++){
-          const s=JSON.stringify(steps[i].params||{}); let m;
+          // A block's references come from anything inside it.
+          const s=JSON.stringify(isBlockItem(steps[i]) ? steps[i] : (steps[i].params||{})); let m;
           // positional {{stepN.output}}
           const re=/\{\{\s*step(\d+)\b/g;
           while((m=re.exec(s))){ const k=parseInt(m[1],10)-1; if(k>=0&&k<n&&k!==i) deps[i].add(k); }
           // named {{steps.<name>.output}}
           const reN=/\{\{\s*steps\.([A-Za-z_]\w*)/g;
           while((m=reN.exec(s))){ const k=nameToIndex[m[1]]; if(k!==undefined&&k!==i) deps[i].add(k); }
+          // Conditions (if / switch, at any depth) name steps without braces.
+          if(isBlockItem(steps[i])) for(const c of blockConditions(steps[i], 0)){
+            const rc=/\bstep(\d+)\b/g; while((m=rc.exec(c))){ const k=parseInt(m[1],10)-1; if(k>=0&&k<n&&k!==i) deps[i].add(k); }
+            const rn=/\bsteps\.([A-Za-z_]\w*)/g; while((m=rn.exec(c))){ const k=nameToIndex[m[1]]; if(k!==undefined&&k!==i) deps[i].add(k); }
+          }
         }
         const level=new Array(n).fill(0);
         for(let it=0;it<n;it++) for(let i=0;i<n;i++) for(const d of deps[i]) level[i]=Math.max(level[i],level[d]+1);
@@ -2946,7 +3069,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         for(let i=0;i<n;i++){
           const L=level[i]; rowOf[L]=(rowOf[L]||0);
           const row=rowOf[L]++;
-          nodes.push({ i, name:(steps[i].name||''), cmd:(steps[i].command||'?'), params:steps[i].params||{},
+          nodes.push({ i, cond:(isBlockItem(steps[i]) ? String(steps[i].if ?? steps[i].switch ?? steps[i].fail ?? '') : null), name:(steps[i].name||''), cmd:(isBlockItem(steps[i]) ? blockKind(steps[i])+' block' : (steps[i].command||'?')), params:steps[i].params||{},
             x:PAD+L*(NODE_W+COL_GAP), y:PAD+row*(NODE_H+ROW_GAP) });
         }
         for(let i=0;i<n;i++) for(const d of deps[i]) edges.push([d,i]);
@@ -3035,7 +3158,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           if(i!==hover){ hover=i; canvas.style.cursor=i>=0?'pointer':'default'; render(); }
           if(i>=0){ const nd=nodes[i];
             tip.style.display='block'; tip.style.left=(nd.x+NODE_W+10)+'px'; tip.style.top=nd.y+'px';
-            tip.textContent=(nd.name?nd.name+' · ':'')+nd.cmd+'\n'+JSON.stringify(nd.params,null,1).slice(0,300);
+            tip.textContent=(nd.name?nd.name+' · ':'')+nd.cmd+'\n'+(nd.cond!==null ? nd.cond.slice(0,300) : JSON.stringify(nd.params,null,1).slice(0,300));
           } else tip.style.display='none';
         });
         canvas.addEventListener('mouseleave', ()=>{ hover=-1; tip.style.display='none'; render(); });
@@ -3056,7 +3179,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         clear(){ job=null; canvas=null; ctx=null; nodes=[]; edges=[]; },
         applyRun(run){ // color nodes from a run's step results
           if(!canvas) return;
-          const arr=run && Array.isArray(run.result)?run.result:[];
+          const all=run && Array.isArray(run.result)?run.result:[];
+          // With blocks, nested entries follow their block: keep the top level.
+          const arr = all.some(x=>x && typeof x.path==='string') ? all.filter(x=>x && typeof x.path==='string' && !x.path.includes('.')) : all;
           runStatus=nodes.map(nd=>{ const sr=arr[nd.i]; return stepOutcome(sr); });
           render();
         },

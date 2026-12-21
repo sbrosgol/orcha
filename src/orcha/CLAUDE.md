@@ -201,6 +201,19 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
 - **Config validation**: `main` runs `check_startup_config()` on the merged
   config before anything starts; errors exit 2. New error rules must only
   reject values that are already unusable.
+- **Composite activities** (Phase 2, spec `docs/wf-phase2-composite-activities.md`;
+  slice 2a: `sequence`, `if`, `switch`, `fail`): only an item **without**
+  `command` is a block (stored command steps that carry `if`/`try` stay
+  commands); block keys are strict; expressions (`workflow/Expression.*`)
+  parse once at `from_json`, never coerce, never read secrets or sensitive
+  inputs. Lexical scope (`check_list_refs`, runtime `find_named`): a step sees
+  earlier items of its list and of each enclosing list, never names inside
+  another block or its own enclosing block. Each list runs via `run_list`
+  (structured join of its `parallel: true` items); a block's output is its last
+  item's (not stored in `result[]`). `result[]` stays flat, depth first, with
+  `path` only when the definition has blocks; a flat definition's result,
+  messages and idempotency keys (`index + 1`; nested: the path) are unchanged.
+  Run success = the top-level list's. `max_steps` counts all activities.
 - **Per-workflow settings**: `timeout_ms`, `"rollback": none|reverse|best_effort`,
   `"circuit_breaker": true`; per step `timeout_ms`, `parallel`, `name`,
   `retry` (own failures only — `Command` or the step's own timeout; never a

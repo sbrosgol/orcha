@@ -355,7 +355,7 @@ Each run also has a resource budget (a nested `run_job` gets its own):
 | Key | Default | Over the limit |
 |---|---|---|
 | `workflow.max_parallel_steps` | 8 | further `parallel: true` steps wait for a free slot |
-| `workflow.max_steps` | 500 | the run fails before any step runs |
+| `workflow.max_steps` | 500 | activities in the definition (blocks and their contents included); more and the run fails before any step runs |
 | `workflow.max_step_output_bytes` | 1 MiB | the step fails and its output is dropped |
 | `workflow.max_run_output_bytes` | 16 MiB | the step that would exceed it fails, output dropped |
 
@@ -365,6 +365,74 @@ of these keys, `shell_exec` keeps at most 16 MiB of a command's output (the
 rest is discarded and the result says `"output_truncated": true`), and
 `http_request` refuses response bodies over 16 MiB, so one step can't exhaust
 the server's memory.
+
+### Blocks: if, switch, sequence, fail
+
+A step list can hold **blocks** as well as command steps (Workflow Foundation's
+If, Switch, Sequence and Throw). An item with `command` is always a command
+step; an item without one is a block, with exactly one of these keys:
+
+| Block | Keys | Runs |
+|---|---|---|
+| `if` | `if` (condition), `then`, `else` (optional) | `then` when the condition is true, else `else` (nothing if absent) |
+| `switch` | `switch` (value), `cases: [{when, steps}]`, `default` (optional) | the first case whose `when` equals the value (`when` may list several values); else `default`. **No match and no `default` fails the block**: write `default: []` for "nothing to do" |
+| `sequence` | `sequence` | its list (to group steps) |
+| `fail` | `fail` (message, placeholders allowed) | fails with that message |
+
+```yaml
+steps:
+  - name: check
+    command: http_request
+    params: {url: "https://ci.example/api/status"}
+  - if: "steps.check.output.status == 200"
+    then:
+      - command: shell_exec
+        params: {cmd: "deploy.sh {{inputs.env}}"}
+    else:
+      - fail: "CI is not green ({{steps.check.output.status}})"
+  - switch: "inputs.env"
+    cases:
+      - when: prod
+        steps: [{command: slack, params: {text: "deployed to prod"}}]
+      - when: [staging, dev]
+        steps: [{command: echo, params: {message: "deployed"}}]
+    default: []
+```
+
+**Conditions** are small expressions, not code, checked when the definition is
+saved: `==` `!=` `<` `<=` `>` `>=`, `in` (an element of an array or a
+substring), `&&` `||` `!`, parentheses, literals (`'text'`, `"text"`, numbers,
+`true`, `false`, `null`), paths (`inputs.x`, `steps.<name>.output.a.b[0]`,
+`step<N>.output`, `['odd key']`) and the functions `len()`, `exists()`,
+`contains()`, `starts_with()`, `lower()`, `upper()`. Values are never converted
+(`"3" == 3` is false; `1 == 1.0` is true); an `if` condition must be a boolean;
+a path to a missing field, or to a step that did not succeed, fails the block
+(guard it with `exists(...) && ...`). A condition may only read inputs the
+workflow declares. Secrets and `sensitive` inputs cannot be used in conditions;
+this keeps them out of expressions, not out of a step's output, so a step that
+prints a secret makes it readable to later conditions like any other output.
+`switch` lists at most 256 `when` values in all. In YAML, quote expressions (a
+leading `!` is a YAML tag).
+
+**Scope**: a step can use the output of steps before it in its own list and of
+those before each enclosing block. Names inside a block are not visible after
+it; use the block's own `name` (or `{{stepN...}}` for a top-level block),
+whose output is that of the last activity it ran. A reference into another
+branch, or to the block a step is part of, is refused when the definition is
+saved.
+
+**Results**: with blocks, every `result` entry has a `path` (`"2"`,
+`"2.then.0"`, `"3.cases.1.steps.0"`, `"4.sequence.0"`), listed depth first with
+a block before its contents. Block entries have `kind`, `branch` (`"then"`,
+`"else"`, a case index, `"default"`, or `null` when an `if` without `else` ran
+nothing) and no `output`. Untaken branches are not listed. A failure inside a
+block fails the block and the run as any failure does (`Cancelled: activity
+2.then.0 failed`, `Not run: activity 2.then.0 failed`); `rollback` undoes
+completed command steps inside blocks too. A workflow without blocks produces
+the same `result` as before. `parallel: true` steps inside a block finish
+before the block does. `try`/`catch`/`finally`, `branches`, `foreach` and
+`while` are planned (docs/wf-phase2-composite-activities.md); block-level
+`timeout_ms`, `parallel` and `retry` are not supported yet (`400`).
 
 ## Timeouts and Cancellation
 
@@ -567,6 +635,11 @@ YAML in these places:
 - **Conversion:** `POST /api/definitions/convert` takes a definition as YAML or
   JSON and returns both forms (`{"definition": ..., "yaml": "..."}`). Key order
   is kept.
+- **Validation:** `POST /api/definitions/validate` (YAML or JSON) runs the
+  checks of saving a job without saving or running anything: `{"valid": true,
+  "activities": N}`, or `{"valid": false, "errors": [{"message": "...",
+  "path": "steps[1].then[0]"}]}` (still `200`). `path` is the location the
+  error names, when it names one.
 
 YAML follows the 1.2 core schema. Quoted values are always strings (`'8080'`
 stays a string). Unquoted `true`/`false`, `null`/`~`, integers (including

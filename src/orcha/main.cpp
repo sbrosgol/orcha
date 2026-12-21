@@ -341,10 +341,15 @@ int run_cli_mode(Orcha::Core::ServiceLocator& services, const std::string& yaml_
     // Print results
     for (size_t i = 0; i < result.step_results.size(); ++i) {
         const auto& step = result.step_results[i];
-        std::cout << "Step " << (i + 1) << ": "
-                  << "success=" << (step.success ? "true" : "false")
+        // With blocks, entries are depth first: name each by its path.
+        if (step.path.empty()) {
+            std::cout << "Step " << (i + 1) << ": ";
+        } else {
+            std::cout << "Activity " << step.path << (step.kind.empty() ? "" : " (" + step.kind + ")") << ": ";
+        }
+        std::cout << "success=" << (step.success ? "true" : "false")
                   << " error=" << step.error_message
-                  << " output=" << step.output.dump()
+                  << " output=" << (step.kind.empty() ? step.output.dump() : std::string("-"))
                   << std::endl;
     }
 

@@ -71,7 +71,7 @@ workflow:
   max_queued_runs: 64        # runs that may wait; more are rejected (HTTP 429)
   # Per-run limits (every run, and each nested run_job, gets its own budget).
   max_parallel_steps: 8               # `parallel: true` steps at once; more wait for a slot
-  max_steps: 500                      # longer workflows fail before running
+  max_steps: 500                      # activities in the definition (blocks included); more fail before running
   max_step_output_bytes: 1048576      # 1 MiB: a step with more output fails
   max_run_output_bytes: 16777216      # 16 MiB: all step outputs of a run together
   # Per-command circuit breakers, used by workflows with "circuit_breaker": true.
