@@ -34,6 +34,8 @@ namespace Orcha::Workflow {
         std::vector<std::string> inputs;   ///< inputs.<name>
         std::vector<std::string> secrets;  ///< secrets.<name> (never allowed)
         bool error = false;                ///< error.message|failure|path (catch only)
+        bool loop = false;                 ///< loop.item|index (inside a loop only)
+        std::vector<std::string> loop_names;   ///< loops.<name>.item|index
     };
 
     /// Values an expression is evaluated against.
@@ -48,6 +50,9 @@ namespace Orcha::Workflow {
         [[nodiscard]] virtual const Json* inputs() const = 0;
         /// In a catch: {"message", "failure", "path"} of the failure caught.
         [[nodiscard]] virtual const Json* error() const { return nullptr; }
+        /// Inside a loop: {"item", "index"} of the innermost loop (@p name
+        /// empty) or of the enclosing loop named @p name; nullptr otherwise.
+        [[nodiscard]] virtual const Json* loop(const std::string& /*name*/) const { return nullptr; }
     };
 
     class Expression {

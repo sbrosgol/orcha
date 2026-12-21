@@ -27,6 +27,7 @@
 #include "SecretsTests.hpp"
 #include "CompositeTests.hpp"
 #include "TryTests.hpp"
+#include "LoopTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
@@ -333,6 +334,7 @@ server:
         run_secrets_tests();
         run_composite_tests();
         run_try_tests();
+        run_loop_tests();
 
         // Async runs
         run_run_queue_tests();

@@ -61,17 +61,21 @@ namespace Orcha::Agent::Routes {
     public:
         /// Binds a request's arguments (JobService::bind_arguments).
         using Binder = std::function<Orcha::Json(const Workflow::WorkflowDefinition&, const Orcha::Json&)>;
+        /// Why a definition exceeds the server's limits (a 400), or nothing.
+        using Checker = std::function<std::optional<std::string>(const Workflow::WorkflowDefinition&)>;
 
         WorkflowRoute(std::shared_ptr<Jobs::RunQueue> runs,
                       std::shared_ptr<Utils::ILogger> logger = nullptr,
                       WorkflowWaitOptions wait = {},
-                      Binder bind = nullptr)
+                      Binder bind = nullptr,
+                      Checker check = nullptr)
             : runs_(std::move(runs))
             , logger_(std::move(logger))
             , wait_(wait)
             , bind_(bind ? std::move(bind) : Binder([](const Workflow::WorkflowDefinition& d, const Orcha::Json& a) {
                   return Workflow::bind_inputs(d, a);
-              })) {}
+              }))
+            , check_(std::move(check)) {}
 
         [[nodiscard]] bool can_handle(
             const std::string& method,
@@ -170,6 +174,11 @@ namespace Orcha::Agent::Routes {
                 return reply_error(status::BadRequest,
                                    std::string("Invalid workflow: ") + ex.what());
             }
+            if (check_) {
+                if (auto error = check_(*definition)) {
+                    return reply_error(status::BadRequest, "Invalid workflow: " + *error);
+                }
+            }
             if (definition->declares_secrets) {
                 return reply_error(status::BadRequest,
                                    std::string("Invalid workflow: ") + Workflow::kSecretsNeedStoredJob);
@@ -243,6 +252,7 @@ namespace Orcha::Agent::Routes {
         std::shared_ptr<Utils::ILogger> logger_;
         WorkflowWaitOptions wait_;
         Binder bind_;
+        Checker check_;   ///< server limits on the definition (§7); none: checked when the run starts
         std::atomic<size_t> waiters_{0};
     };
 

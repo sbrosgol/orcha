@@ -518,6 +518,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .step-card .btree .bk { font-family:var(--mono); color:var(--fg); }
     .step-card .btree .lbl { color:var(--muted); font-size:11.5px; }
     .outcard.nested { margin-left:calc(var(--depth, 1) * 18px); }
+    @media (max-width:600px){ .outcard.nested { margin-left:calc(min(var(--depth, 1), 4) * 12px); } }
     .step-card .param { display:grid; grid-template-columns:140px minmax(0,1fr); gap:10px; align-items:start; margin-bottom:8px; }
     .step-card .param:last-child { margin-bottom:0; }
     .step-card .param .pname { font-size:12.5px; color:var(--fg-2); padding-top:7px; font-family:var(--mono); }
@@ -1934,9 +1935,21 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       for(let k=1;k<seg.length;k++){
         const t=seg[k];
         if(t==='cases'){ out.push('case '+(Number(seg[k+1])+1)); k+=2; continue; }   // skip index and "steps"
+        if(t==='branches'){ out.push('branch '+(Number(seg[k+1])+1)); k+=1; if(seg[k+1]==='steps') k+=1; continue; }
+        const it=/^steps@(\d+)$/.exec(t);
+        if(it){ out.push('iteration '+(Number(it[1])+1)); continue; }   // a loop body, iteration k
         if(/^\d+$/.test(t)) out.push(String(Number(t)+1)); else out.push(t);
       }
       return out.join(' › ');
+    }
+    // How deep an activity is: the lists on its path ("2.branches.1.steps.0" is one).
+    function pathDepth(path){
+      const t=path.split('.'); let d=0;
+      for(let j=1;j<t.length;j++){
+        if(/^(then|else|sequence|default|try|catch|finally|branches)$/.test(t[j])) d++;
+        else if(/^steps(@\d+)?$/.test(t[j]) && t[j-2]!=='branches') d++;
+      }
+      return d;
     }
     function renderRunOutput(run){
       const el=$('runOutput'); if(!el) return;
@@ -1984,7 +1997,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         const path = withPaths && typeof s.path==='string' ? s.path : null;
         const nested = path!==null && path.includes('.');
         const i = path===null ? idx : (Number.isInteger(s.step) ? s.step : idx);
-        const depth = nested ? (path.match(/\.(then|else|sequence|default|steps|try|catch|finally)\./g)||[]).length : 0;
+        const depth = nested ? pathDepth(path) : 0;
         const cardId = nested ? 'out-path-'+path : 'out-step-'+i;
         const idxLabel = nested ? displayPath(path) : String(i+1);
         const idxTitle = nested ? ` title="Activity ${esc(path)} (as in server messages)"` : '';
@@ -2009,10 +2022,12 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         // is that of its last activity, shown on that entry.
         if(s.kind && s.kind!=='fail'){
           const br = s.branch===undefined ? '' : s.branch===null ? 'nothing ran' : typeof s.branch==='number' ? 'case '+(s.branch+1) : String(s.branch);
+          const counts = (Number.isInteger(s.iterations)?`<span class="badge plain" title="Iterations started">${esc(plural(s.iterations,'iteration'))}</span>`:'')
+                       + (Number.isInteger(s.completed_branches)?`<span class="badge plain" title="Branches that succeeded">${esc(plural(s.completed_branches,'branch','branches'))} done</span>`:'');
           const bbody = (!ok && s.error_message) ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '';
           return `<details class="outcard${nestCls}" id="${esc(cardId)}"${!ok&&!cancelled?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
             <strong title="${esc(s.name||s.kind)}">${esc(s.name||s.kind)}</strong>${s.name?`<span class="mono muted">${esc(s.kind)}</span>`:''}
-            <span class="sbadges">${s.caught===true?'<span class="badge plain" title="The try body failed and catch handled it">caught</span>':''}${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
+            <span class="sbadges">${counts}${s.caught===true?'<span class="badge plain" title="The try body failed and catch handled it">caught</span>':''}${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
         }
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
@@ -2466,6 +2481,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     const listLen = l => Array.isArray(l) ? l.length : 0;
     // try's catch: a list, or {on: [...], steps: [...]}.
     const catchList = c => Array.isArray(c) ? c : (c && typeof c==='object' && Array.isArray(c.steps)) ? c.steps : undefined;
+    // A branch: a list, or {name, steps}.
+    const branchList = b => Array.isArray(b) ? b : (b && typeof b==='object' && Array.isArray(b.steps)) ? b.steps : undefined;
+    const branchesOf = b => Array.isArray(b.branches) ? b.branches : [];
     const plural = (n, one, many) => `${n} ${n===1?one:(many||one+'s')}`;
     // One line per activity, nested lists indented (read-only).
     function blockTree(list, depth){
@@ -2482,6 +2500,12 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(k==='switch') return `<span class="bk">switch</span> <code>${esc(String(b.switch))}</code>${nm}`;
       if(k==='fail') return `<span class="bk">fail</span> <span class="lbl">${esc(String(b.fail))}</span>`;
       if(k==='try') return noName ? '' : `<span class="bk">try</span>${nm}`;
+      if(k==='foreach') return `<span class="bk">foreach</span> <code>${esc(String(b.foreach))}</code>${Number(b.max_parallel)>1?` <span class="lbl">${esc(String(b.max_parallel))} at once</span>`:''}${nm}`;
+      if(k==='while') return `<span class="bk">while</span> <code>${esc(String(b.while))}</code> <span class="lbl">${b.test==='after'?'tested after each iteration':'tested before each iteration'}${Number.isInteger(b.max_iterations)?`, at most ${esc(String(b.max_iterations))}`:''}</span>${nm}`;
+      if(k==='branches'){
+        const c=b.completion===undefined||b.completion==='all' ? 'all must succeed' : b.completion==='any' ? 'any one succeeds' : Number.isInteger(b.completion) ? `${b.completion} must succeed` : 'completion: '+String(b.completion);
+        return noName ? `<span class="lbl">${esc(c)}</span>` : `<span class="bk">branches</span> <span class="lbl">${esc(c)}</span>${nm}`;
+      }
       return `<span class="bk">${esc(k)}</span>${nm}`;
     }
     function blockChildren(b, depth){
@@ -2489,6 +2513,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(k==='sequence') return blockTree(b.sequence, depth);
       if(k==='if') return '<ul class="btree">'+part('then', b.then)+(b.else!==undefined?part('else', b.else):'')+'</ul>';
       if(k==='switch') return '<ul class="btree">'+(Array.isArray(b.cases)?b.cases:[]).map(c=>part('when '+JSON.stringify(c&&c.when), c&&c.steps)).join('')+(b.default!==undefined?part('default', b.default):'')+'</ul>';
+      if(k==='foreach' || k==='while') return blockTree(b.steps, depth);
+      if(k==='branches') return '<ul class="btree">'+branchesOf(b).map((br,j)=>part(br && !Array.isArray(br) && br.name ? 'branch '+br.name : 'branch '+(j+1), branchList(br))).join('')+'</ul>';
       if(k==='try'){
         const on = b.catch && !Array.isArray(b.catch) && Array.isArray(b.catch.on) ? ' on '+b.catch.on.join(', ') : '';
         return '<ul class="btree">'+part('try', b.try)+(b.catch!==undefined?part('catch'+on, catchList(b.catch)):'')+(b.finally!==undefined?part('finally', b.finally):'')+'</ul>';
@@ -2502,7 +2528,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(!isBlockItem(b)) return out;
       if(typeof b.if==='string') out.push(b.if);
       if(typeof b.switch==='string') out.push(b.switch);
-      ['then','else','sequence','default','try','finally'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      if(typeof b.foreach==='string') out.push(b.foreach);
+      if(typeof b.while==='string') out.push(b.while);
+      ['then','else','sequence','default','try','finally','steps'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      branchesOf(b).forEach(br=>out.push(...blockConditions(branchList(br), depth+1)));
       out.push(...blockConditions(catchList(b.catch), depth+1));
       if(Array.isArray(b.cases)) b.cases.forEach(c=>out.push(...blockConditions(c && c.steps, depth+1)));
       return out;
@@ -2512,7 +2541,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const count = k==='if' ? plural(listLen(b.then)+listLen(b.else),'activity','activities')
                   : k==='switch' ? plural(listLen(b.cases),'case')+(b.default!==undefined?' + default':'')
                   : k==='sequence' ? plural(listLen(b.sequence),'activity','activities')
-                  : k==='try' ? plural(listLen(b.try)+listLen(catchList(b.catch))+listLen(b.finally),'activity','activities') : '';
+                  : k==='try' ? plural(listLen(b.try)+listLen(catchList(b.catch))+listLen(b.finally),'activity','activities')
+                  : k==='branches' ? plural(branchesOf(b).length,'branch','branches')
+                  : (k==='foreach' || k==='while') ? plural(listLen(b.steps),'activity','activities') : '';
       return `<div class="step-card block" data-step="${i}">
         <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(k)}</span>
           ${b.name?`<span class="muted" style="font-size:12px">${esc(b.name)}</span>`:''}
@@ -2617,7 +2648,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     function countActivities(b){
       if(!b || typeof b!=='object') return 0;
       const list = l => Array.isArray(l) ? l.reduce((n,x)=>n+1+(isBlockItem(x)?countActivities(x):0),0) : 0;
-      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default)+list(b.try)+list(catchList(b.catch))+list(b.finally);
+      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default)+list(b.try)+list(catchList(b.catch))+list(b.finally)+list(b.steps);
+      branchesOf(b).forEach(br=>{ n+=list(branchList(br)); });
       if(Array.isArray(b.cases)) b.cases.forEach(c=>{ n+=list(c && c.steps); });
       return n;
     }
@@ -3084,7 +3116,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         for(let i=0;i<n;i++){
           const L=level[i]; rowOf[L]=(rowOf[L]||0);
           const row=rowOf[L]++;
-          nodes.push({ i, cond:(isBlockItem(steps[i]) ? String(steps[i].if ?? steps[i].switch ?? steps[i].fail ?? '') : null), name:(steps[i].name||''), cmd:(isBlockItem(steps[i]) ? blockKind(steps[i])+' block' : (steps[i].command||'?')), params:steps[i].params||{},
+          nodes.push({ i, cond:(isBlockItem(steps[i]) ? String(steps[i].if ?? steps[i].switch ?? steps[i].fail ?? steps[i].foreach ?? steps[i].while ?? '') : null), name:(steps[i].name||''), cmd:(isBlockItem(steps[i]) ? blockKind(steps[i])+' block' : (steps[i].command||'?')), params:steps[i].params||{},
             x:PAD+L*(NODE_W+COL_GAP), y:PAD+row*(NODE_H+ROW_GAP) });
         }
         for(let i=0;i<n;i++) for(const d of deps[i]) edges.push([d,i]);

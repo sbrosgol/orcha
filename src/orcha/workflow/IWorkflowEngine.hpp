@@ -142,6 +142,10 @@ namespace Orcha::Workflow {
         std::optional<Json> branch;
         /// try: the body failed and catch handled it (the block succeeded).
         bool caught = false;
+        /// foreach / while: iterations started.
+        std::optional<int> iterations;
+        /// branches: branches that succeeded.
+        std::optional<int> completed_branches;
 
         [[nodiscard]] Json to_json() const {
             Json obj = Json::object();
@@ -162,6 +166,12 @@ namespace Orcha::Workflow {
             }
             if (caught) {
                 obj["caught"] = true;
+            }
+            if (iterations) {
+                obj["iterations"] = *iterations;
+            }
+            if (completed_branches) {
+                obj["completed_branches"] = *completed_branches;
             }
             if (!command_name.empty()) {
                 obj["command"] = command_name;
@@ -249,10 +259,14 @@ namespace Orcha::Workflow {
         If,         ///< "if" / "then" / "else"
         Switch,     ///< "switch" / "cases" / "default"
         Fail,       ///< "fail": fail with a message
-        Try         ///< "try" / "catch" / "finally"
+        Try,        ///< "try" / "catch" / "finally"
+        Branches,   ///< "branches": lists run concurrently, "completion"
+        Foreach,    ///< "foreach": the body once per array item
+        While       ///< "while": the body while a condition holds
     };
 
     struct SwitchCase;
+    struct Branch;
 
     struct WorkflowStep {
         std::string command_name;
@@ -265,9 +279,10 @@ namespace Orcha::Workflow {
         // Composite activities (Phase 2). Only an item without "command" is
         // a block; a command step keeps kind Command whatever else it carries.
         ActivityKind kind = ActivityKind::Command;
-        /// if / switch: the condition or value (parsed once, at from_json).
+        /// if / switch / while: the condition or value; foreach: the array
+        /// (parsed once, at from_json).
         std::shared_ptr<const Expression> condition;
-        /// sequence: its list; if: "then"; try: "try".
+        /// sequence: its list; if: "then"; try: "try"; foreach / while: "steps".
         std::vector<WorkflowStep> body;
         /// if: "else" (has_else tells an absent else from an empty one).
         std::vector<WorkflowStep> else_body;
@@ -285,8 +300,25 @@ namespace Orcha::Workflow {
         bool catch_as_object = false;   ///< written {"on", "steps"}: its list is at catch.steps
         std::optional<std::vector<WorkflowStep>> finally_body;
         std::optional<std::int64_t> finally_timeout_ms;
+        /// branches: the branches and how many must succeed (all = their count).
+        std::vector<Branch> branches;
+        size_t completion = 0;
+        bool completion_all = true;   ///< written "all" (or absent)
+        /// foreach: iterations at once (1: in order).
+        size_t max_parallel = 1;
+        /// while: at most this many iterations; the condition is tested
+        /// after each one (test: after) instead of before.
+        size_t max_iterations = 0;
+        bool test_after = false;
 
         [[nodiscard]] bool is_block() const { return kind != ActivityKind::Command; }
+    };
+
+    /// One branch of a "branches" block: a list, or {"name", "steps"}.
+    struct Branch {
+        std::optional<std::string> name;
+        std::vector<WorkflowStep> steps;
+        bool as_object = false;   ///< written {"steps": [...]}: paths say ".steps."
     };
 
     /// One "cases" entry of a switch: runs when the value equals one of
@@ -315,6 +347,35 @@ namespace Orcha::Workflow {
 
     /// Deepest block nesting accepted in a definition.
     inline constexpr int kMaxBlockDepth = 32;
+
+    /// Most branches in one "branches" block.
+    inline constexpr size_t kMaxBranches = 64;
+    /// Highest "max_parallel" of a foreach (also held to max_parallel_steps).
+    inline constexpr size_t kMaxForeachParallel = 64;
+    /// Highest "max_iterations" of a while.
+    inline constexpr size_t kMaxWhileIterations = 100000;
+
+    /// Strands (threads besides the one running the run) the definition can
+    /// have alive at once: branches and parallel foreach iterations, multiplied
+    /// down nested blocks (docs/wf-phase2-composite-activities.md §7).
+    /// `parallel: true` steps are not counted: max_parallel_steps bounds them.
+    [[nodiscard]] size_t max_strands(const std::vector<WorkflowStep>& steps);
+
+    /// The largest `max_iterations` × activities in the body of any while in
+    /// @p steps (nested ones included): a while that could never fit in
+    /// max_executed_activities fails the run before it starts.
+    [[nodiscard]] size_t max_while_activities(const std::vector<WorkflowStep>& steps);
+
+    /// The server limits a definition's concurrency and loops are held to.
+    struct DefinitionLimits {
+        size_t max_strands = 64;                ///< workflow.max_strands
+        size_t max_parallel_steps = 8;          ///< workflow.max_parallel_steps (foreach max_parallel)
+        size_t max_executed_activities = 10000; ///< workflow.max_executed_activities (while size)
+    };
+    /// Why @p steps exceed @p limits (§7: a 400 on save, checked again when a
+    /// run starts), or nothing.
+    [[nodiscard]] std::optional<std::string> definition_limits_error(const std::vector<WorkflowStep>& steps,
+                                                                     const DefinitionLimits& limits);
 
     /**
      * @struct WorkflowInput

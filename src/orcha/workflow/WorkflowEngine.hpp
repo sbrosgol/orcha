@@ -59,6 +59,8 @@ namespace Orcha::Workflow {
             std::vector<std::string> inputs; ///< from {{inputs.<name>...}}
             std::vector<std::string> secrets; ///< from {{secrets.<name>}}
             bool error = false;               ///< {{error.*}} (catch blocks only)
+            bool loop = false;                ///< {{loop.item|index}} (inside a loop only)
+            std::vector<std::string> loop_names;   ///< {{loops.<name>.item|index}}
         };
 
         /// Where step placeholders find their results: by 1-based position
@@ -68,6 +70,9 @@ namespace Orcha::Workflow {
             std::function<const WorkflowStepResult*(const std::string&)> by_name;
             /// {{error.message|failure|path}} inside a catch; nullptr elsewhere.
             const Orcha::Json* error = nullptr;
+            /// {{loop.*}} (name "") and {{loops.<name>.*}}: {"item", "index"}
+            /// of that loop's iteration, or nullptr; unset outside loops.
+            std::function<const Orcha::Json*(const std::string&)> loop;
         };
 
         /**
@@ -106,6 +111,12 @@ namespace Orcha::Workflow {
             bool typed_steps,
             const Orcha::Json& secrets);
 
+        /// The value at a dotted field path (".a.b") under @p output; null
+        /// when a field is missing.
+        [[nodiscard]] static Orcha::Json navigate_output(
+            const Orcha::Json& output,
+            const std::string& field_path);
+
     private:
         [[nodiscard]] static std::string resolve_string(
             const std::string& input,
@@ -114,10 +125,6 @@ namespace Orcha::Workflow {
             const Orcha::Json& secrets);
 
         static void collect_references(const Orcha::Json& input, References& out);
-
-        [[nodiscard]] static Orcha::Json navigate_output(
-            const Orcha::Json& output,
-            const std::string& field_path);
 
         [[nodiscard]] static std::string json_value_to_string(
             const Orcha::Json& value);
@@ -141,8 +148,16 @@ namespace Orcha::Workflow {
 
         // Per-run resource limits (workflow.* config keys). Each run, nested
         // run_job runs included, gets its own budget.
-        /// `parallel: true` steps running at once; more wait for a free slot.
+        /// Commands running at once off the run's own thread (`parallel: true`
+        /// steps, and commands in branches or parallel foreach iterations);
+        /// more wait for a free slot. Blocks hold none.
         std::size_t max_parallel_steps = 8;
+        /// Strands (branches, parallel foreach iterations) a definition can
+        /// have alive at once; more fails the run before it starts.
+        std::size_t max_strands = 64;
+        /// Activities one run may start, loops and branches included; the
+        /// activity past it fails the run (not catchable).
+        std::size_t max_executed_activities = 10000;
         /// A workflow with more steps fails before any step runs.
         std::size_t max_steps = 500;
         /// A step whose output serializes to more bytes fails (output dropped).
@@ -151,7 +166,7 @@ namespace Orcha::Workflow {
         /// step that would exceed it fails (output dropped).
         std::size_t max_run_output_bytes = 16 * 1024 * 1024;
         /// Once a run is stopping, every `finally` that runs shares this one
-        /// window, counted from the first (workflow.cleanup_timeout_ms).
+        /// window, counted from the stop (workflow.cleanup_timeout_ms).
         std::chrono::milliseconds cleanup_timeout{30000};
         /// Secret behind step idempotency keys (load_or_create_idempotency_secret);
         /// empty: a random one for this process.

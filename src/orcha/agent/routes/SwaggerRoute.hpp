@@ -339,7 +339,7 @@ namespace Orcha::Agent::Routes {
             retry["properties"] = rp;
             props["retry"] = retry;
             // Composite activities (blocks): an item without "command" that
-            // has exactly one of if / switch / sequence / fail.
+            // has exactly one of the block kind keys.
             const auto list = [&](const std::string& desc) {
                 value l = type_with_desc("array", desc);
                 l["items"] = ref("WorkflowStep");
@@ -391,10 +391,52 @@ namespace Orcha::Agent::Routes {
             finally_timeout["minimum"] = 1;
             finally_timeout["maximum"] = 300000;
             props["finally_timeout_ms"] = finally_timeout;
+            // branches / foreach / while (slice 2c)
+            value branch_object = type_of("object");
+            branch_object["additionalProperties"] = false;
+            branch_object["required"] = value::array({"steps"});
+            branch_object["properties"] = value::object({{"name", type_of("string")},
+                                                          {"steps", list("The branch's activities")}});
+            value branch = type_with_desc("object", "A branch: a list of activities, or {name, steps}");
+            branch.erase("type");
+            branch["oneOf"] = value::array({list("The branch's activities"), branch_object});
+            value branches = type_with_desc("array", "Block: lists run at the same time, each on its own strand "
+                                                     "(1-64); the output is an array, one entry per branch");
+            branches["items"] = branch;
+            branches["minItems"] = 1;
+            branches["maxItems"] = 64;
+            props["branches"] = branches;
+            value completion = type_with_desc("string",
+                "branches: \"all\" (default), \"any\", or how many branches must succeed; the rest are cancelled "
+                "once it is reached, and the block fails once it cannot be");
+            completion.erase("type");
+            completion["oneOf"] = value::array({value::object({{"type", "string"}, {"enum", value::array({"all", "any"})}}),
+                                                value::object({{"type", "integer"}, {"minimum", 1}, {"maximum", 64}})});
+            props["completion"] = completion;
+            props["foreach"] = type_with_desc("string",
+                "Block: an expression giving an array; 'steps' runs once per item, with {{loop.item}} and "
+                "{{loop.index}} (loops.<name>.item for an enclosing loop). The output is an array of the iterations' outputs");
+            props["while"] = type_with_desc("string",
+                "Block: a condition; 'steps' runs while it is true, at most 'max_iterations' times (more fails the "
+                "block, limit)");
+            props["steps"] = list("foreach / while: the body");
+            value max_parallel = type_with_desc("integer", "foreach: iterations at once (default 1: in order; at most "
+                                                           "workflow.max_parallel_steps)");
+            max_parallel["minimum"] = 1;
+            max_parallel["maximum"] = 64;
+            props["max_parallel"] = max_parallel;
+            value max_iterations = type_with_desc("integer", "while: the most iterations (required)");
+            max_iterations["minimum"] = 1;
+            max_iterations["maximum"] = 100000;
+            props["max_iterations"] = max_iterations;
+            value test = type_with_desc("string", "while: test the condition before each iteration (default) or "
+                                                  "after each one (it then reads the body's step names)");
+            test["enum"] = value::array({"before", "after"});
+            props["test"] = test;
             props["description"] = type_with_desc("string", "Free text (blocks)");
             s["description"] = "A command step (has 'command'), or a block: an item without 'command' with exactly "
-                               "one of if, switch, sequence, try, fail. Blocks refuse unknown keys; they take "
-                               "timeout_ms (not fail), but not parallel or retry yet.";
+                               "one of if, switch, sequence, branches, foreach, while, try, fail. Blocks refuse "
+                               "unknown keys; they take timeout_ms (not fail), but not parallel or retry yet.";
             s["properties"] = props;
             return s;
         }
@@ -477,7 +519,10 @@ namespace Orcha::Agent::Routes {
             props["path"] = type_with_desc("string",
                 "Where the activity is (\"2\", \"2.then.0\", \"3.cases.1.steps.0\"); on every entry of a workflow "
                 "with blocks. Entries are depth first, a block before its contents");
-            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence, try or fail (no output)");
+            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence, branches, foreach, while, "
+                                                     "try or fail (no output)");
+            props["iterations"] = type_with_desc("integer", "foreach / while entries: iterations started");
+            props["completed_branches"] = type_with_desc("integer", "branches entries: branches that succeeded");
             props["caught"] = type_with_desc("boolean", "try entries: the body failed and catch handled it");
             props["branch"] = type_with_desc("string",
                 "if/switch entries: the branch taken (then, else, a case index, default; null: an if without "

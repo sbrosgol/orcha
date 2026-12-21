@@ -225,6 +225,18 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   scope stopped earlier. Never call `cancel_message`/`fail_up` holding
   `results_mutex`. catch/finally steps are not rolled back; all `finally`s
   after a stop share `workflow.cleanup_timeout_ms`.
+  Slice 2c: `branches` and parallel `foreach` iterations run as strands
+  (`start_strand`: own thread, `ExecutionContext::Scope`, joined before the
+  block ends; their lists are `Role::Branch`/`Iteration`, where `fail_up`
+  stops: the block decides and reports the failure with its origin). Lists
+  are added under `lists_mutex` by the thread running their block; a list's
+  `children` only by that thread. Commands on a strand (`ListRun::strand`)
+  take a `max_parallel_steps` slot while running; blocks never hold one.
+  `definition_limits_error` (max_strands, foreach width, while size) is a
+  400 at `POST /workflow` and job save, and checked again at run start;
+  `max_executed_activities` (atomic count, `Binding::Run`) bounds loops. A
+  `Binding::Run` failure in a branch decides the block at once: `completion`
+  never tolerates it.
 - **Per-workflow settings**: `timeout_ms`, `"rollback": none|reverse|best_effort`,
   `"circuit_breaker": true`; per step `timeout_ms`, `parallel`, `name`,
   `retry` (own failures only — `Command` or the step's own timeout; never a
@@ -275,6 +287,7 @@ upload.{enabled,public_keys,max_bytes,directory}}`,
 `jobs.{db_path,secret_file,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
 `workflow.{default_timeout_ms, max_concurrent_runs, max_queued_runs,
 max_parallel_steps, max_steps, max_step_output_bytes, max_run_output_bytes,
+cleanup_timeout_ms, max_strands, max_executed_activities,
 circuit_breaker.{failure_threshold,success_threshold,reset_timeout_ms}}`.
 Document new keys in `orcha.yaml.example` and the README; validate in
 `config/ConfigValidator.hpp`.

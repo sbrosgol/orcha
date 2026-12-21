@@ -53,6 +53,13 @@ namespace Orcha::Jobs {
         /// Largest bound arguments (workflow.max_step_output_bytes, as the
         /// engine applies when it binds again).
         void set_max_argument_bytes(std::size_t bytes) { max_argument_bytes_ = bytes; }
+        /// The engine's concurrency and loop limits, checked when a definition is saved or submitted.
+        void set_definition_limits(const Workflow::DefinitionLimits& limits) { definition_limits_ = limits; }
+
+        /// Why @p definition exceeds the server's limits (a 400), or nothing.
+        [[nodiscard]] std::optional<std::string> limits_error(const Workflow::WorkflowDefinition& definition) const {
+            return Workflow::definition_limits_error(definition.steps, definition_limits_);
+        }
 
         /**
          * @brief @p arguments (an object or null) bound to @p definition's
@@ -240,6 +247,7 @@ namespace Orcha::Jobs {
         std::shared_ptr<Utils::ILogger> logger_;
         std::stop_token shutdown_;
         std::size_t max_argument_bytes_ = 1024 * 1024;
+        Workflow::DefinitionLimits definition_limits_;
     };
 
 } // namespace Orcha::Jobs

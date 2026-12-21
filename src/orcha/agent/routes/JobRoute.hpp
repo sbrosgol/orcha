@@ -266,7 +266,7 @@ namespace Orcha::Agent::Routes {
         }
 
         /// Returns an error message if the job is invalid, else nullopt.
-        static std::optional<std::string> validate(const Jobs::JobDefinition& job) {
+        std::optional<std::string> validate(const Jobs::JobDefinition& job) const {
             if (job.name.empty()) return "Job 'name' is required";
             if (!job.definition.contains("steps") ||
                 !job.definition.at("steps").is_array()) {
@@ -278,6 +278,9 @@ namespace Orcha::Agent::Routes {
                 // A scheduled run supplies no arguments.
                 if (auto error = Jobs::JobService::schedule_error(job, definition)) {
                     return "Invalid job: " + *error;
+                }
+                if (auto error = service_->limits_error(definition)) {
+                    return "Invalid job 'definition': " + *error;
                 }
             } catch (const std::exception& ex) {
                 return std::string("Invalid job 'definition': ") + ex.what();

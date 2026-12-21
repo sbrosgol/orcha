@@ -17,7 +17,7 @@ namespace Orcha::Workflow {
 
     struct Expression::Node {
         enum class Kind { Literal, Path, Not, And, Or, Compare, Call };
-        enum class Root { Inputs, StepName, StepPosition, Secret, Error };
+        enum class Root { Inputs, StepName, StepPosition, Secret, Error, Loop };
         struct Segment {
             bool is_index = false;
             std::string key;
@@ -332,7 +332,27 @@ namespace Orcha::Workflow {
                     n->display = "secrets." + n->root_name;
                     refs_.secrets.push_back(n->root_name);
                 } else if (root == "loop" || root == "loops") {
-                    fail("'" + root + "' is only available inside foreach and while blocks");
+                    // loop.item|index, loops.<name>.item|index; the definition
+                    // check refuses them outside a loop (of that name).
+                    if (root == "loops") {
+                        if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.<name>.item' or '.<name>.index' after 'loops'");
+                        ++pos_;
+                        n->root_name = ident();
+                        refs_.loop_names.push_back(n->root_name);
+                    } else {
+                        refs_.loop = true;
+                    }
+                    const std::string prefix = root == "loops" ? "loops." + n->root_name : std::string("loop");
+                    if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.item' or '.index' after '" + prefix + "'");
+                    ++pos_;
+                    const std::string field = ident();
+                    if (field != "item" && field != "index") {
+                        fail("'" + prefix + "' has item and index, not '" + field + "'");
+                    }
+                    n->root = Node::Root::Loop;
+                    n->segments.push_back({false, field, 0});
+                    n->display = prefix;
+                    n->base = prefix;
                 } else if (root == "error") {
                     // Allowed in a catch; the definition check refuses it elsewhere.
                     if (pos_ >= text_.size() || text_[pos_] != '.') fail("expected '.message', '.failure' or '.path' after 'error'");
@@ -481,6 +501,11 @@ namespace Orcha::Workflow {
                         throw ExpressionError(n.display + " is only available inside a catch block");
                     }
                     return navigate(n, error->at(n.root_name));
+                }
+                case Node::Root::Loop: {
+                    const Json* loop = env.loop(n.root_name);
+                    if (!loop) throw ExpressionError(n.display + " is only available inside that loop");
+                    return navigate(n, *loop);
                 }
                 case Node::Root::Secret:
                     break;

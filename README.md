@@ -354,7 +354,9 @@ Each run also has a resource budget (a nested `run_job` gets its own):
 
 | Key | Default | Over the limit |
 |---|---|---|
-| `workflow.max_parallel_steps` | 8 | further `parallel: true` steps wait for a free slot |
+| `workflow.max_parallel_steps` | 8 | commands running off the run's main thread at once (`parallel: true` steps, commands in branches and parallel `foreach` iterations); more wait for a free slot |
+| `workflow.max_strands` | 64 | branches and parallel `foreach` iterations a definition can have running at once; more is a `400` on submit/save |
+| `workflow.max_executed_activities` | 10000 | activities one run may start, loops and branches included; the one past it fails the run |
 | `workflow.max_steps` | 500 | activities in the definition (blocks and their contents included); more and the run fails before any step runs |
 | `workflow.cleanup_timeout_ms` | 30000 | once a run is stopping, every `try`/`finally` that runs shares this window; a step still running when it passes times out |
 | `workflow.max_step_output_bytes` | 1 MiB | the step fails and its output is dropped |
@@ -367,10 +369,10 @@ rest is discarded and the result says `"output_truncated": true`), and
 `http_request` refuses response bodies over 16 MiB, so one step can't exhaust
 the server's memory.
 
-### Blocks: if, switch, sequence, try, fail
+### Blocks: if, switch, sequence, branches, foreach, while, try, fail
 
 A step list can hold **blocks** as well as command steps (Workflow Foundation's
-If, Switch, Sequence, TryCatch and Throw). An item with `command` is always a command
+If, Switch, Sequence, Parallel, ForEach, While/DoWhile, TryCatch and Throw). An item with `command` is always a command
 step; an item without one is a block, with exactly one of these keys:
 
 | Block | Keys | Runs |
@@ -378,6 +380,9 @@ step; an item without one is a block, with exactly one of these keys:
 | `if` | `if` (condition), `then`, `else` (optional) | `then` when the condition is true, else `else` (nothing if absent) |
 | `switch` | `switch` (value), `cases: [{when, steps}]`, `default` (optional) | the first case whose `when` equals the value (`when` may list several values); else `default`. **No match and no `default` fails the block**: write `default: []` for "nothing to do" |
 | `sequence` | `sequence` | its list (to group steps) |
+| `branches` | `branches` (lists, or `{name, steps}`; 1–64), `completion` (`all`, `any` or a number; default `all`) | every branch at the same time; succeeds once `completion` branches did (the rest are cancelled), fails once that is impossible |
+| `foreach` | `foreach` (an expression giving an array), `steps`, `max_parallel` (default 1) | `steps` once per item, in order, or up to `max_parallel` at once |
+| `while` | `while` (condition), `steps`, `max_iterations` (required, ≤ 100000), `test` (`before`, default, or `after`) | `steps` while the condition is true; reaching `max_iterations` fails the block (`limit`, catchable) |
 | `try` | `try`, `catch` and/or `finally`, `finally_timeout_ms` (optional) | `try`; on a catchable failure, `catch`; then `finally` in any case (below) |
 | `fail` | `fail` (message, placeholders allowed) | fails with that message |
 
@@ -429,7 +434,7 @@ saved.
 
 **Results**: with blocks, every `result` entry has a `path` (`"2"`,
 `"2.then.0"`, `"3.cases.1.steps.0"`, `"4.sequence.0"`, `"5.try.0"`,
-`"5.catch.0"`, `"5.finally.0"`), listed depth first with a block before its
+`"5.catch.0"`, `"5.finally.0"`, `"6.branches.0.0"`, `"7.steps@3.0"`), listed depth first with a block before its
 contents. Block entries have `kind`, `branch` (`"then"`, `"else"`, a case
 index, `"default"`, or `null` when an `if` without `else` ran nothing),
 `caught` (`try`) and no `output`. Untaken branches are not listed. Unless a
@@ -437,9 +442,67 @@ index, `"default"`, or `null` when an `if` without `else` ran nothing),
 failure does (`Cancelled: activity 2.then.0 failed`, `Not run: activity
 2.then.0 failed`); `rollback` undoes completed command steps inside blocks too. A workflow without blocks produces
 the same `result` as before. `parallel: true` steps inside a block finish
-before the block does. `branches`, `foreach` and `while` are planned
-(docs/wf-phase2-composite-activities.md); `parallel` and `retry` on blocks are
-not supported yet (`400`).
+before the block does. `parallel` and `retry` on blocks are not supported yet
+(`400`).
+
+**branches, foreach, while**:
+
+```yaml
+inputs:
+  hosts: {type: array}
+steps:
+  - name: deploy_all
+    foreach: "inputs.hosts"
+    max_parallel: 4
+    steps:
+      - command: shell_exec
+        params: {cmd: "deploy.sh {{loop.item}}"}    # {{loop.index}}: 0, 1, ...
+  - name: mirror
+    branches:
+      - [{command: http_request, params: {url: "https://eu.example/ping"}}]
+      - {name: us, steps: [{command: http_request, params: {url: "https://us.example/ping"}}]}
+    completion: any
+  - name: wait_ready
+    while: "steps.status.output.state != 'done'"
+    test: after                 # tested after each iteration: it reads the body's names
+    max_iterations: 30
+    steps:
+      - command: shell_exec
+        params: {cmd: "sleep 10"}
+      - name: status
+        command: http_request
+        params: {url: "https://ci.example/api/job"}
+```
+
+- Outputs: `foreach` gives an array (each iteration's last output), `branches`
+  an array (one entry per branch, `null` for one that did not succeed), `while`
+  the last iteration's last output (`null` if none ran). Expressions have no
+  array literals: a `foreach` array comes from `inputs` or a step's output.
+- In a loop body, `{{loop.item}}` and `{{loop.index}}` (also `loop.item` in
+  conditions) are the current iteration; `{{loops.<name>.item}}` is an
+  enclosing loop's (by its `name`). A whole-value `{{loop.item}}` keeps its type.
+  A loop's own `foreach`/`while` expression is evaluated outside the loop.
+- A failure in a branch or an iteration fails the block (other branches and
+  running iterations are cancelled, no new iteration starts), unless
+  `completion` tolerates it or a `try` inside catches it (a run-wide failure,
+  such as the activity budget or the run's deadline, is never tolerated).
+  Cancelled branches say `Cancelled: branch 2 completed` (a winner) or
+  `Cancelled: branch 1 failed`, iterations `Cancelled: iteration 3 failed`
+  (counted from 1; a named branch by its `name`).
+- Branches and `foreach` iterations with `max_parallel` > 1 each run on a
+  thread of their own (a *strand*). Commands on strands, like `parallel: true`
+  steps, take a `workflow.max_parallel_steps` slot while they run; blocks never
+  hold one. A definition that can have more than `workflow.max_strands` (64)
+  strands at once (branches and `max_parallel`, multiplied down nested blocks;
+  a list's blocks run one after another, so the largest counts) is a `400` on
+  `POST /workflow` and on saving a job, as is a `max_parallel` above
+  `max_parallel_steps` (checked again when a run starts).
+- Every activity a run starts counts against `workflow.max_executed_activities`
+  (10000); the one past it fails the run (not catchable). A `while` whose
+  `max_iterations` × body could never fit is a `400` too.
+- Result paths: `3.branches.1.steps.0` (a bare-list branch: `3.branches.1.0`),
+  `4.steps@2.0` (loop at item 4, iteration 2, body item 0); idempotency keys
+  use them. Block entries add `iterations` or `completed_branches`.
 
 **try / catch / finally**:
 

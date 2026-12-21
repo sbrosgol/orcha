@@ -70,9 +70,11 @@ workflow:
   max_concurrent_runs: 4     # runs executing at once
   max_queued_runs: 64        # runs that may wait; more are rejected (HTTP 429)
   # Per-run limits (every run, and each nested run_job, gets its own budget).
-  max_parallel_steps: 8               # `parallel: true` steps at once; more wait for a slot
+  max_parallel_steps: 8               # commands off the main strand at once (parallel steps, branches, foreach); more wait
   max_steps: 500                      # activities in the definition (blocks included); more fail before running
   cleanup_timeout_ms: 30000           # once a run is stopping, every try/finally shares this window
+  max_strands: 64                     # branches + parallel foreach iterations a definition may run at once
+  max_executed_activities: 10000      # activities one run may start (loops and branches included)
   max_step_output_bytes: 1048576      # 1 MiB: a step with more output fails
   max_run_output_bytes: 16777216      # 16 MiB: all step outputs of a run together
   # Per-command circuit breakers, used by workflows with "circuit_breaker": true.

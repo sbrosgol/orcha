@@ -88,7 +88,10 @@ namespace Orcha::Agent {
                             [jobs = jobs_](const Workflow::WorkflowDefinition& d, const Orcha::Json& a) {
                                 return jobs->bind_arguments(d, a);
                             })
-                      : Routes::WorkflowRoute::Binder{}));
+                      : Routes::WorkflowRoute::Binder{},
+                jobs_ ? Routes::WorkflowRoute::Checker(
+                            [jobs = jobs_](const Workflow::WorkflowDefinition& d) { return jobs->limits_error(d); })
+                      : Routes::WorkflowRoute::Checker{}));
 
         // Swagger and commands
         router_.register_handler(

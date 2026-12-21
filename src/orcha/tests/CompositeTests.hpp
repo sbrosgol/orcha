@@ -194,7 +194,8 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(syntax_error("len(1, 2)").find("len() takes 1 argument") != std::string::npos);
         ORCHA_ASSERT(syntax_error("exists('x')").find("exists() takes a path") != std::string::npos);
         ORCHA_ASSERT(syntax_error("eval('x')").find("unknown function 'eval'") != std::string::npos);
-        ORCHA_ASSERT(syntax_error("loop.item == 1").find("only available inside foreach and while") != std::string::npos);
+        ORCHA_ASSERT_EQ(syntax_error("loop.item == 1 && loops.outer.index == 0"), std::string("<parsed>"));
+        ORCHA_ASSERT(syntax_error("loop.value").find("'loop' has item and index, not 'value'") != std::string::npos);
         // error.* parses (the definition check allows it only in a catch).
         ORCHA_ASSERT_EQ(syntax_error("error.message == 'x'"), std::string("<parsed>"));
         ORCHA_ASSERT(syntax_error("error.code").find("'error' has message, failure and path") != std::string::npos);
@@ -252,7 +253,7 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(rejected_with(wf({{"sequence", Json::array()}, {"parallel", true}}), "not supported yet"));
         ORCHA_ASSERT_EQ(parse_error(wf({{"sequence", Json::array()}, {"timeout_ms", 10}})), std::string("<accepted>"));
         ORCHA_ASSERT(rejected_with(wf({{"fail", "x"}, {"timeout_ms", 10}}), "does not apply to a fail block"));
-        ORCHA_ASSERT(rejected_with(wf({{"while", "true"}}), "'while' blocks are not supported yet"));
+        ORCHA_ASSERT(rejected_with(wf({{"while", "true"}}), "needs a 'steps' list"));
         ORCHA_ASSERT(rejected_with(wf({{"if", "true"}}), "needs a 'then' list"));
         ORCHA_ASSERT(rejected_with(wf({{"if", 1}, {"then", Json::array()}}), "must be an expression"));
         ORCHA_ASSERT(rejected_with(wf({{"if", "1 ==="}, {"then", Json::array()}}), "steps[0].if' is not a valid expression"));
