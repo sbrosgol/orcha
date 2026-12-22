@@ -11,8 +11,9 @@
 # when the queue is full), step timeout, binary step output, admin API auth,
 # nested run cancel (409) vs parent cancel, SIGTERM during a long run
 # (cancelled, no leftover children), clean exit when the port is taken (without
-# touching the live server's runs), and a crashed server's runs marked
-# interrupted on restart.
+# touching the live server's runs), a crashed server's runs marked
+# interrupted on restart, first-run admin setup on an exposed bind (weak
+# settings ignored), and an invalid config refusing to start (exit 2).
 # Prints PASS/FAIL lines; exits non-zero if any check failed.
 set -uo pipefail
 
@@ -136,6 +137,129 @@ start && {
   check "live run left running" running "$(status_of "$live")"
   stop; }
 
+echo "== step retry (JSON and YAML), cancel during backoff"
+start && {
+  retry_body() { printf '{"steps":[{"command":"shell_exec","params":{"cmd":"n=$(cat %s 2>/dev/null || echo 0); echo $((n+1)) > %s; [ $n -ge 2 ]"},"retry":{"max_attempts":4,"initial_delay_ms":50,"jitter":"none"}}]}' "$1" "$1"; }
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$(retry_body "$W/count-json")" "$URL/workflow")
+  check "retried step succeeds on attempt 3 (JSON)" "success 3" "$(printf '%s' "$res" | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["status"],r["result"][0].get("attempts"))')"
+  yaml="steps:
+  - command: shell_exec
+    params: {cmd: \"n=\$(cat $W/count-yaml 2>/dev/null || echo 0); echo \$((n+1)) > $W/count-yaml; [ \$n -ge 2 ]\"}
+    retry: {max_attempts: 4, initial_delay_ms: 50, jitter: none}"
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/yaml' -H 'Prefer: wait=15' --data-binary "$yaml" "$URL/workflow")
+  check "retried step succeeds on attempt 3 (YAML)" "success 3" "$(printf '%s' "$res" | python3 -c 'import json,sys;r=json.load(sys.stdin);print(r["status"],r["result"][0].get("attempts"))')"
+  check "bad retry -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"steps":[{"command":"echo","retry":{"max_attempts":0}}]}' "$URL/workflow")"
+  long=$(submit '{"steps":[{"command":"shell_exec","params":{"cmd":"exit 1"},"retry":{"max_attempts":3,"initial_delay_ms":60000}}]}')
+  sleep 0.5
+  t0=$(python3 -c 'import time;print(time.time())')
+  code -X POST "$URL/workflow/runs/$long/cancel" >/dev/null
+  for _ in $(seq 1 30); do [ "$(status_of "$long")" = cancelled ] && break; sleep 0.1; done
+  check "cancel during backoff -> cancelled" cancelled "$(status_of "$long")"
+  check "backoff cancel is prompt" yes "$(python3 -c "import time;print('yes' if time.time()-$t0 < 3 else 'no')")"
+  stop
+}
+
+echo "== workflow inputs/outputs: arguments, typed outputs, encrypted at rest"
+start && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  body='{"inputs":{"name":{"type":"string"},"n":{"type":"integer","default":2}},"steps":[{"command":"shell_exec","name":"greet","params":{"cmd":"echo hello-{{inputs.name}}"}}],"outputs":{"greeting":"{{steps.greet.output.output}}","n":"{{inputs.n}}"},"arguments":{"name":"sm0kesecret"}}'
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$body" "$URL/workflow")
+  check "inputs run succeeded" success "$(echo "$res" | jq_ 'd["status"]')"
+  check "inputs bound with defaults" "{'n': 2, 'name': 'sm0kesecret'}" "$(echo "$res" | jq_ 'd["inputs"]')"
+  check "typed output" 2 "$(echo "$res" | jq_ 'd["outputs"]["n"]')"
+  check "key file created 0600" 600 "$(stat -f %Lp "$W/orcha-jobs.db.key" 2>/dev/null || stat -c %a "$W/orcha-jobs.db.key")"
+  check "argument not stored in clear" no "$(sqlite3 "$W/orcha-jobs.db" 'select inputs||outputs from runs' | grep -q sm0kesecret && echo yes || echo no)"
+  check "bad argument -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"inputs":{"x":{"type":"integer"}},"steps":[{"command":"echo"}],"arguments":{"x":"3"}}' "$URL/workflow")"
+  yaml=$'inputs:\n  who: {type: string, default: "yes"}\nsteps:\n  - command: shell_exec\n    params: {cmd: "echo {{inputs.who}}"}\noutputs:\n  out: "{{step1.output.output}}"\n'
+  yres=$(curl -s --max-time 20 -H 'Content-Type: application/yaml' -H 'Prefer: wait=15' --data-binary "$yaml" "$URL/workflow")
+  check "YAML inputs: quoted yes stays a string" yes "$(echo "$yres" | jq_ 'd["inputs"]["who"]')"
+  id=$(echo "$res" | jq_ 'd["id"]')
+  stop
+  start_in "$W" && {
+    check "inputs readable after restart" sm0kesecret "$(curl -s --max-time 5 "$URL/workflow/runs/$id" | jq_ 'd["inputs"]["name"]')"
+    stop
+  }
+}
+echo "== sensitive inputs: never stored, masked in output, errors and logs"
+start ORCHA_LOGGING_LEVEL=debug && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  sbody='{"inputs":{"token":{"type":"string","sensitive":true}},"steps":[{"command":"shell_exec","params":{"cmd":"echo using {{inputs.token}}"}},{"command":"shell_exec","params":{"cmd":"echo bad {{inputs.token}} >&2; exit 3"}}],"arguments":{"token":"Sm0keS3cret"}}'
+  sres=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$sbody" "$URL/workflow")
+  check "sensitive run failed at step 2" failed "$(echo "$sres" | jq_ 'd["status"]')"
+  check "sensitive input shown as ***" '***' "$(echo "$sres" | jq_ 'd["inputs"]["token"]')"
+  check "step 1 output masked" True "$(echo "$sres" | jq_ '"using ***" in d["result"][0]["output"]["output"]')"
+  check "response never holds the secret" no "$(echo "$sres" | grep -q Sm0keS3cret && echo yes || echo no)"
+  sleep 0.3
+  check "database never holds the secret" no "$(sqlite3 "$W/orcha-jobs.db" .dump | grep -q Sm0keS3cret && echo yes || echo no)"
+  check "logs never hold the secret" no "$(cat "$W"/orcha.log* "$W/out.log" 2>/dev/null | grep -q Sm0keS3cret && echo yes || echo no)"
+  check "sensitive default refused" 400 "$(code -H 'Content-Type: application/json' -d '{"inputs":{"t":{"sensitive":true,"default":"pw"}},"steps":[]}' "$URL/workflow")"
+  stop
+}
+
+echo "== secrets provider: stored jobs only, files and env, masked, missing fails before any step"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/vault"
+printf 'F1leS3cretVal\n' > "$W/vault/db"
+ln -s ../orcha-jobs.db.key "$W/vault/leak"   # the server secret, linked in
+start_in "$W" ORCHA_ADMIN_PASSWORD=smoke-pw ORCHA_SECRETS_DIRECTORY=./vault ORCHA_SECRETS_ENV_PREFIX=SMOKESEC_ SMOKESEC_API_KEY=Env1S3cretVal && {
+  jq_() { python3 -c "import json,sys;d=json.load(sys.stdin);print(eval(sys.argv[1]))" "$1"; }
+  sapi() { curl -s --max-time 10 -u admin:smoke-pw -H 'Content-Type: application/json' "$@"; }
+  # Save a job with this definition, run it, wait for the run; prints the run.
+  srun() {
+    local job rid st i
+    job=$(sapi -d "{\"name\":\"$1\",\"definition\":$2}" "$URL/api/jobs" | jq_ 'd.get("id","")')
+    rid=$(sapi -X POST "$URL/api/jobs/$job/run" | jq_ 'd.get("id","")')
+    for i in $(seq 1 100); do
+      st=$(sapi "$URL/api/runs/$rid" | jq_ 'd["status"]')
+      case "$st" in success|failed|cancelled) break;; esac; sleep 0.1
+    done
+    sapi "$URL/api/runs/$rid"
+  }
+  sdef='{"secrets":["db","api_key"],"steps":[{"command":"shell_exec","params":{"cmd":"echo db={{secrets.db}} key={{secrets.api_key}}"}}]}'
+  check "POST /workflow with secrets -> 400" 400 "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Content-Type: application/json' -d "$sdef" "$URL/workflow")"
+  sres=$(srun s-ok "$sdef")
+  check "secrets job run succeeded" success "$(echo "$sres" | jq_ 'd["status"]')"
+  check "file and env values masked" "db=*** key=***" "$(echo "$sres" | jq_ 'd["result"][0]["output"]["output"].strip()')"
+  check "response never holds a secret" no "$(echo "$sres" | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  mres=$(srun s-missing '{"secrets":["nope"],"steps":[{"command":"shell_exec","params":{"cmd":"touch ran"}}]}')
+  check "missing secret fails the run" failed "$(echo "$mres" | jq_ 'd["status"]')"
+  check "no step ran" no "$([ -e "$W/ran" ] && echo yes || echo no)"
+  lres=$(srun s-leak '{"secrets":["leak"],"steps":[{"command":"shell_exec","params":{"cmd":"echo {{secrets.leak}}"}}]}')
+  check "server secret refused as a workflow secret" "Secret 'leak' cannot be used: it is a file the server itself uses, which workflows may not read" "$(echo "$lres" | jq_ 'd["error"]')"
+  sleep 0.3
+  check "database never holds a secret" no "$(sqlite3 "$W/orcha-jobs.db" .dump | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  check "logs never hold a secret" no "$(cat "$W"/orcha.log* "$W/out.log" 2>/dev/null | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
+  stop
+}
+
+echo "== secrets.env_prefix overlapping ORCHA_ exits 2"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")
+(cd "$W" && ORCHA_SECRETS_ENV_PREFIX=ORCHA ORCHA_SERVER_PORT=$PORT "$BIN" >"$W/out.log" 2>&1); code=$?
+check "overlapping prefix exits 2" 2 "$code"
+
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX"); ln -s "$CMDS" "$W/commands"; mkdir -p "$W/secrets"
+start_in "$W" ORCHA_JOBS_SECRET_FILE=./secrets/server.key && {
+  check "jobs.secret_file used" yes "$([ -s "$W/secrets/server.key" ] && echo yes || echo no)"
+  check "no key beside the database" no "$([ -e "$W/orcha-jobs.db.key" ] && echo yes || echo no)"
+  stop
+}
+(cd "$W" && env ORCHA_SERVER_PORT=$PORT ORCHA_JOBS_SECRET_FILE=./secrets "$BIN" </dev/null >"$W/dir.log" 2>&1)
+check "secret_file a directory exits 2" 2 "$?"
+
+echo "== a failing step ends the run; stale saved jobs are reported"
+start && {
+  body='{"steps":[{"command":"shell_exec","parallel":true,"params":{"cmd":"sleep 20"}},{"command":"shell_exec","params":{"cmd":"exit 3"}},{"command":"echo","params":{"message":"never"}}]}'
+  res=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=15' -d "$body" "$URL/workflow")
+  field() { printf '%s' "$res" | python3 -c "import json,sys;r=json.load(sys.stdin);print($1)"; }
+  check "run failed fast" failed "$(field 'r.get("status")')"
+  check "sibling cancelled by the failure" yes "$(field '"yes" if r["result"][0]["error_message"].startswith(("Cancelled: step 2 failed","Not run: step 2 failed")) else r["result"][0]["error_message"]')"
+  check "later step skipped" "True Not run: step 2 failed" "$(field 'str(r["result"][2].get("skipped"))+" "+r["result"][2]["error_message"]')"
+  stop
+  sqlite3 "$W/orcha-jobs.db" "INSERT INTO jobs(id,name,definition,enabled) VALUES('stale1','stale','{\"steps\":[{\"command\":\"echo\",\"params\":{\"m\":\"{{step2.output}}\"}},{\"command\":\"echo\"}]}',1);"
+  start_in "$W" && {
+    check "stale job warned at startup" yes "$(grep -q "Saved job 'stale' (stale1) is no longer a valid workflow" "$W/orcha.log" && echo yes || echo no)"
+    stop; }
+}
+
 echo "== crashed server: runs marked interrupted on restart"
 start && {
   crashed=$(submit '{"steps":[{"command":"shell_exec","params":{"cmd":"sleep 30"}}]}')
@@ -146,6 +270,34 @@ start && {
     check "orphaned run interrupted" interrupted "$(status_of "$crashed")"
     stop; }
 }
+
+echo "== exposed bind: weak admin settings ignored, first-run setup"
+start ORCHA_SERVER_HOST=0.0.0.0 ORCHA_SERVER_API_TOKEN=tok ORCHA_ADMIN_AUTH_REQUIRED=false ORCHA_ADMIN_PASSWORD=change-me \
+      ORCHA_ADMIN_CREDENTIALS_FILE=./admin.json && {
+  check "auth_required=false ignored: /api/jobs refused" 401 "$(code "$URL/api/jobs")"
+  check "placeholder password refused" 401 "$(code -u admin:change-me "$URL/api/jobs")"
+  check "setup required" yes "$(curl -s "$URL/api/setup" | grep -q '"setup_required":true' && echo yes || echo no)"
+  check "short password -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"username":"ops","password":"short"}' "$URL/api/setup")"
+  check "setup -> 201" 201 "$(code -H 'Content-Type: application/json' -d '{"username":"ops","password":"correct horse battery"}' "$URL/api/setup")"
+  check "second setup -> 409" 409 "$(code -H 'Content-Type: application/json' -d '{"username":"evil","password":"correct horse battery"}' "$URL/api/setup")"
+  check "new login works" 200 "$(code -u 'ops:correct horse battery' "$URL/api/jobs")"
+  check "wrong password -> 401" 401 "$(code -u 'ops:wrong password!!' "$URL/api/jobs")"
+  check "admin login accepted on /workflow" 202 "$(wf -u 'ops:correct horse battery')"
+  check "account file is 0600" 600 "$(stat -f %Lp "$W/admin.json" 2>/dev/null || stat -c %a "$W/admin.json")"
+  check "warned about the open claim" yes "$(grep -q 'ADMIN ACCOUNT NOT SET UP' "$W/orcha.log" && echo yes || echo no)"
+  stop
+  start_in "$W" ORCHA_SERVER_HOST=0.0.0.0 ORCHA_SERVER_API_TOKEN=tok ORCHA_ADMIN_CREDENTIALS_FILE=./admin.json && {
+    check "account survives a restart" 200 "$(code -u 'ops:correct horse battery' "$URL/api/jobs")"
+    check "setup closed after restart" 409 "$(code -H 'Content-Type: application/json' -d '{"username":"evil","password":"correct horse battery"}' "$URL/api/setup")"
+    stop; }
+}
+
+echo "== invalid configuration refuses to start"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")
+(cd "$W" && exec env ORCHA_SERVER_PORT=70000 ORCHA_LOGGING_FILE="$W/orcha.log" "$BIN" </dev/null >"$W/out.log" 2>&1)
+check "port 70000 exits 2" 2 "$?"
+check "names the bad key" yes "$(grep -q 'server.port' "$W/out.log" && echo yes || echo no)"
+check "nothing listening on the wrapped port" no "$(lsof -nP -iTCP:4464 -sTCP:LISTEN >/dev/null 2>&1 && echo yes || echo no)"
 
 [ $fails -eq 0 ] && echo "ALL PASSED" || echo "$fails FAILED"
 exit $fails

@@ -22,6 +22,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
+#include <cstring>
 #include <thread>
 
 #if defined(_WIN32)
@@ -45,18 +47,35 @@
 
 namespace Orcha::Process {
 
+    /// Most output kept from one process: a backstop for the server's memory
+    /// (the engine's per-step limit, workflow.max_step_output_bytes, is the
+    /// policy; it can't reach plugin code without a plugin ABI change).
+    inline constexpr std::size_t kMaxCapturedOutput = 16 * 1024 * 1024;
+
     struct Result {
         int exit_code = -1;      ///< Exit status, 128+N if killed by signal N.
         std::string output;      ///< Merged stdout/stderr (when captured).
         bool timed_out = false;  ///< Killed because the deadline passed.
         bool cancelled = false;  ///< Killed because the run was cancelled.
+        bool output_truncated = false;   ///< More than the limit was written; the rest was discarded.
     };
+
+    namespace detail {
+        /// Append @p n bytes, keeping at most @p max in @p out (the rest is
+        /// dropped and flagged, so the child keeps writing without blocking).
+        inline void keep(std::string& out, const char* data, std::size_t n, std::size_t max, bool& truncated) {
+            const std::size_t room = out.size() < max ? max - out.size() : 0;
+            out.append(data, std::min(n, room));
+            if (n > room) truncated = true;
+        }
+    } // namespace detail
 
 #if defined(_WIN32)
 
     inline Result run_shell(const std::string& command, bool capture,
                             const Core::ExecutionControl& /*control*/,
-                            std::chrono::milliseconds /*grace*/ = std::chrono::seconds(2)) {
+                            std::chrono::milliseconds /*grace*/ = std::chrono::seconds(2),
+                            std::size_t max_output = kMaxCapturedOutput) {
         Result result;
         if (capture) {
             FILE* raw = ORCHA_POPEN((command + " 2>&1").c_str(), "r");
@@ -65,7 +84,7 @@ namespace Orcha::Process {
             }
             std::array<char, 4096> buf{};
             while (std::fgets(buf.data(), static_cast<int>(buf.size()), raw) != nullptr) {
-                result.output.append(buf.data());
+                detail::keep(result.output, buf.data(), std::strlen(buf.data()), max_output, result.output_truncated);
             }
             result.exit_code = ORCHA_PCLOSE(raw);
         } else {
@@ -117,12 +136,13 @@ namespace Orcha::Process {
             SpawnSetup& operator=(const SpawnSetup&) = delete;
         };
 
-        /// Read whatever is available on a non-blocking fd. Returns false on EOF.
-        inline bool drain(int fd, std::string& out) {
+        /// Read whatever is available on a non-blocking fd, keeping at most
+        /// @p max bytes in @p out. Returns false on EOF.
+        inline bool drain(int fd, std::string& out, std::size_t max, bool& truncated) {
             std::array<char, 4096> buf{};
             for (;;) {
                 const ssize_t n = ::read(fd, buf.data(), buf.size());
-                if (n > 0) { out.append(buf.data(), static_cast<size_t>(n)); continue; }
+                if (n > 0) { keep(out, buf.data(), static_cast<size_t>(n), max, truncated); continue; }
                 if (n == 0) return false;                       // EOF
                 if (errno == EINTR) continue;
                 return true;                                    // EAGAIN: nothing more now
@@ -135,12 +155,16 @@ namespace Orcha::Process {
      * @brief Run `/bin/sh -c command`, honouring @p control.
      * @param capture Merge stdout/stderr into Result::output (else inherited).
      * @param grace   Time between SIGTERM and SIGKILL when stopping.
+     * @param max_output Most output kept; more is read and discarded
+     *        (Result::output_truncated), so the process is never blocked.
      * @throws std::runtime_error if the process cannot be started.
      */
     inline Result run_shell(const std::string& command, bool capture,
                             const Core::ExecutionControl& control,
-                            std::chrono::milliseconds grace = std::chrono::seconds(2)) {
+                            std::chrono::milliseconds grace = std::chrono::seconds(2),
+                            std::size_t max_output = kMaxCapturedOutput) {
         using namespace std::chrono_literals;
+        max_output = control.output_cap(max_output);   // never keep more than the step may return
 
         detail::Pipe pipe_fds;
         detail::SpawnSetup setup;
@@ -196,7 +220,7 @@ namespace Orcha::Process {
             if (pipe_open) {
                 pollfd pfd{pipe_fds.read_fd, POLLIN, 0};
                 if (::poll(&pfd, 1, 50) > 0) {
-                    pipe_open = detail::drain(pipe_fds.read_fd, result.output);
+                    pipe_open = detail::drain(pipe_fds.read_fd, result.output, max_output, result.output_truncated);
                 }
             } else {
                 std::this_thread::sleep_for(20ms);
@@ -229,7 +253,7 @@ namespace Orcha::Process {
         // Collect output still buffered in the pipe. Do not wait for EOF:
         // a background grandchild may hold the write end open indefinitely.
         if (pipe_open) {
-            (void)detail::drain(pipe_fds.read_fd, result.output);
+            (void)detail::drain(pipe_fds.read_fd, result.output, max_output, result.output_truncated);
         }
         result.exit_code = detail::decode_status(status);
         return result;

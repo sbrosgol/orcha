@@ -76,7 +76,21 @@ namespace Orcha::Core {
                 if (by_name.emplace(meta.name, Entry{meta, false, std::nullopt}).second) order.push_back(meta.name);
             }
             if (!overlapping()) {
-                for (auto& meta : scan_dir(uploaded)) {
+                // Two uploads of one name (an install interrupted before it
+                // removed the old one): the newest wins, the same on every scan.
+                auto uploads = scan_dir(uploaded);
+                const auto written = [](const PluginMetadata& m) {
+                    std::error_code ec;
+                    const auto t = std::filesystem::last_write_time(m.library_path, ec);
+                    return ec ? std::filesystem::file_time_type::min() : t;
+                };
+                std::stable_sort(uploads.begin(), uploads.end(), [&](const PluginMetadata& a, const PluginMetadata& b) {
+                    if (a.name != b.name) return a.name < b.name;
+                    const auto ta = written(a), tb = written(b);
+                    if (ta != tb) return ta > tb;
+                    return a.library_path > b.library_path;
+                });
+                for (auto& meta : uploads) {
                     auto it = by_name.find(meta.name);
                     if (it == by_name.end()) {
                         by_name.emplace(meta.name, Entry{meta, true, std::nullopt});

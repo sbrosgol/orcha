@@ -46,11 +46,18 @@ plugins:
 # Admin dashboard (/admin) and admin API (/api/plugins).
 admin:
   enabled: true
+  # false skips the admin login, but only on a loopback server.host; it is
+  # ignored (login required) on any other bind, including Docker.
   auth_required: true
   username: "admin"
-  # The admin surface is DISABLED unless a password is set (fail closed) while
-  # auth_required is true. Set it here or via ORCHA_ADMIN_PASSWORD.
-  password: "change-me"
+  # Set a password here or via ORCHA_ADMIN_PASSWORD. Leave it empty to create
+  # the admin account on first visit to /admin: the first person to submit
+  # that form becomes admin, so do it right after the first start. The
+  # placeholder "change-me" is ignored on a non-loopback bind.
+  password: ""
+  # Where first-run setup stores the account (username + salted PBKDF2 hash,
+  # mode 0600). Delete the file to set up a new account.
+  credentials_file: "./orcha-admin.json"
   realm: "Orcha Admin"
 
 # Workflow execution limits.
@@ -62,6 +69,14 @@ workflow:
   # Run queue: every run (API, dashboard, scheduler) waits here for a runner.
   max_concurrent_runs: 4     # runs executing at once
   max_queued_runs: 64        # runs that may wait; more are rejected (HTTP 429)
+  # Per-run limits (every run, and each nested run_job, gets its own budget).
+  max_parallel_steps: 8               # commands off the main strand at once (parallel steps, branches, foreach); more wait
+  max_steps: 500                      # activities in the definition (blocks included); more fail before running
+  cleanup_timeout_ms: 30000           # once a run is stopping, every try/finally shares this window
+  max_strands: 64                     # branches + parallel foreach iterations a definition may run at once
+  max_executed_activities: 10000      # activities one run may start (loops and branches included)
+  max_step_output_bytes: 1048576      # 1 MiB: a step with more output fails
+  max_run_output_bytes: 16777216      # 16 MiB: all step outputs of a run together
   # Per-command circuit breakers, used by workflows with "circuit_breaker": true.
   circuit_breaker:
     failure_threshold: 5       # consecutive failures that open the circuit
@@ -69,10 +84,28 @@ workflow:
     reset_timeout_ms: 30000    # how long it stays open before a probe is allowed
 
 # Jobs: saved workflows + run history (SQLite-backed) + cron scheduler.
+# Server-side secrets for workflows: a workflow lists the names it uses
+# ("secrets": ["db_password"]) and refers to them as {{secrets.db_password}}.
+# Values are read at each run and masked (***) in everything a run stores,
+# returns or logs. Both sources are off unless set; files win over env vars.
+# Only stored jobs may declare secrets (POST /workflow refuses them), so only
+# admins, who save jobs, can use them; a job that uses a secret can reveal it.
+# Put only workflow secrets here, never the server's own files (refused
+# anyway: server secret, job database, admin account, config).
+secrets:
+  directory: ""                 # one file per secret, e.g. "/run/secrets" (Docker/Kubernetes)
+  env_prefix: ""                # e.g. "APP_SECRET_": db_password -> APP_SECRET_DB_PASSWORD (never ORCHA_*)
+
 jobs:
   # If this file cannot be opened the server still starts, with an in-memory
   # store (logged as an error, flagged in the dashboard and GET /api/runs).
   db_path: "./orcha-jobs.db"
   max_runs: 10000               # finished runs kept; older ones are pruned (0 = keep all)
+  # Server secret (step idempotency keys; encryption of run arguments/outputs).
+  # Default: "<db_path>.key". Keep it off the database's volume or backups so a
+  # copy of the database alone reveals nothing (e.g. a Docker secret:
+  # /run/orcha/server.key; never inside secrets.directory, which workflows can
+  # read). Back it up: without it stored arguments read as null.
+  # secret_file: "/run/orcha/server.key"
   scheduler_enabled: true       # run due jobs (schedule_cron) on a timer
   scheduler_tick_seconds: 30    # how often the scheduler checks (< 60)

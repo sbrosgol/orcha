@@ -5,6 +5,7 @@
 #pragma once
 
 #include "../config/ConfigValidator.hpp"
+#include <sstream>
 #include "../config/YamlConfiguration.hpp"
 #include "../core/CircuitBreaker.hpp"
 #include "mocks/MockCommandRegistry.hpp"
@@ -17,9 +18,20 @@
 #include "TimeoutTests.hpp"
 #include "ShutdownTests.hpp"
 #include "ResilienceTests.hpp"
+#include "RunSemanticsTests.hpp"
+#include "LimitsTests.hpp"
+#include "RetryTests.hpp"
+#include "AbiV3Tests.hpp"
+#include "WorkflowIoTests.hpp"
+#include "SensitiveInputsTests.hpp"
+#include "SecretsTests.hpp"
+#include "CompositeTests.hpp"
+#include "TryTests.hpp"
+#include "LoopTests.hpp"
 #include "RunQueueTests.hpp"
 #include "YamlTests.hpp"
 #include "PluginUploadTests.hpp"
+#include "AdminAccountTests.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <thread>
@@ -126,6 +138,33 @@ server:
         ORCHA_ASSERT(!result.get_error_messages().empty() && "Should have error messages");
 
         std::cout << "[PASS] test_config_validation_invalid_port\n";
+    }
+
+    // Regression: main never ran the validator, so ORCHA_SERVER_PORT=70000
+    // silently listened on 4464 (uint16_t wrap). main now refuses to start.
+    inline void test_startup_config_check_refuses_errors() {
+        Config::YamlConfiguration bad;
+        bad.load_from_string("server:\n  port: 70000\nlogging:\n  level: loud\n");
+        std::ostringstream out;
+        ORCHA_ASSERT(!Config::check_startup_config(bad, out));
+        const auto text = out.str();
+        ORCHA_ASSERT(text.find("server.port") != std::string::npos);
+        ORCHA_ASSERT(text.find("logging.level") != std::string::npos);   // every error, not just the first
+        ORCHA_ASSERT(text.find("Refusing to start") != std::string::npos);
+
+        // Warnings are reported but don't stop startup.
+        Config::YamlConfiguration warn;
+        warn.load_from_string("server:\n  port: 80\n");
+        std::ostringstream wout;
+        ORCHA_ASSERT(Config::check_startup_config(warn, wout));
+        ORCHA_ASSERT(wout.str().find("[WARN] server.port") != std::string::npos);
+
+        // The shipped example config is valid as is.
+        Config::YamlConfiguration example;
+        example.load_from_file(ORCHA_SOURCE_DIR "/orcha.yaml.example");
+        std::ostringstream eout;
+        ORCHA_ASSERT(Config::check_startup_config(example, eout));
+        std::cout << "[PASS] test_startup_config_check_refuses_errors\n";
     }
 
     inline void test_config_validation_invalid_log_level() {
@@ -247,6 +286,7 @@ server:
         std::cout << "-- Configuration Validation --\n";
         test_config_validation_valid();
         test_config_validation_invalid_port();
+        test_startup_config_check_refuses_errors();
         test_config_validation_invalid_log_level();
         test_config_validation_warnings();
         test_config_repeated_lookups_keep_values();
@@ -262,6 +302,7 @@ server:
 
         // Admin Dashboard (Phase 1)
         run_plugin_admin_tests();
+        run_admin_account_tests();
 
         // Jobs (Phase 2)
         run_job_store_tests();
@@ -280,6 +321,20 @@ server:
 
         // Rollback & circuit breaking
         run_resilience_tests();
+
+        // Run semantics on failure paths
+        run_run_semantics_tests();
+
+        // Per-run resource limits
+        run_limits_tests();
+        run_retry_tests();
+        run_abi_v3_tests();
+        run_workflow_io_tests();
+        run_sensitive_inputs_tests();
+        run_secrets_tests();
+        run_composite_tests();
+        run_try_tests();
+        run_loop_tests();
 
         // Async runs
         run_run_queue_tests();

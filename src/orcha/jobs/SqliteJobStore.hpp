@@ -5,9 +5,12 @@
 #pragma once
 
 #include "IJobStore.hpp"
+#include "FieldCipher.hpp"
 #include "../utils/ILogger.hpp"
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <string>
 
 struct sqlite3; // forward declaration; sqlite3.h is included only in the .cpp
@@ -33,6 +36,17 @@ namespace Orcha::Jobs {
         /// Keep at most @p max finished runs (0 = unlimited); pruned
         /// periodically on insert.
         void set_max_runs(size_t max);
+        /// Secret behind the key that encrypts runs' inputs and outputs
+        /// (the server's `<db_path>.key`). Until set, a random one for this
+        /// process: values stored meanwhile cannot be read after a restart.
+        /// The first secret set is remembered (a key check, not the key): a
+        /// different one later is logged as an error, since values stored
+        /// under the old one then read as null.
+        /// @return false if the database was sealed under another secret.
+        bool set_field_secret(std::string_view secret);
+        /// Store no inputs/outputs from now on (NULL): for a process that
+        /// has no access to the server's secret (the CLI before it exists).
+        void disable_field_storage();
         ~SqliteJobStore() override;
 
         SqliteJobStore(const SqliteJobStore&) = delete;
@@ -60,6 +74,14 @@ namespace Orcha::Jobs {
     private:
         void init_schema();
         void migrate_schema();
+        template <class HasColumn, class RunDdl>
+        void migrate_to_v1(const HasColumn& has_column, const RunDdl& run_ddl);
+        /// NULL for null, else the sealed JSON text.
+        [[nodiscard]] std::optional<std::string> seal_field(const Json& value, const std::string& run_id,
+                                                            std::string_view field) const;
+        [[nodiscard]] Json open_field(const std::string& text, const std::string& run_id,
+                                      std::string_view field) const;
+        void open_fields(RunRecord& run, const std::string& inputs, const std::string& outputs) const;
 
         size_t prune_runs_locked(size_t keep);
 
@@ -72,6 +94,8 @@ namespace Orcha::Jobs {
         bool persistent_ = true;
         size_t max_runs_ = 0;
         size_t inserts_since_prune_ = 0;
+        std::optional<FieldCipher> cipher_;    ///< guarded by mutex_; nullopt = store none
+        mutable bool warned_unreadable_ = false;   ///< guarded by mutex_
     };
 
 } // namespace Orcha::Jobs

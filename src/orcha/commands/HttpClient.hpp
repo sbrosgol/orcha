@@ -52,6 +52,21 @@ namespace Orcha::Http {
 
     using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
+    /// Largest response body read: a backstop for the server's memory (the
+    /// engine's workflow.max_step_output_bytes is the policy; it can't reach
+    /// plugin code without a plugin ABI change).
+    inline constexpr std::size_t kMaxResponseBody = 16 * 1024 * 1024;
+
+    /// The request was stopped through Request::stop.
+    struct Cancelled : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
+    /// The response body was larger than Request::max_body_bytes.
+    struct BodyTooLarge : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
     struct Request {
         std::string method = "GET";
         std::string url;
@@ -64,6 +79,8 @@ namespace Orcha::Http {
         std::optional<std::chrono::steady_clock::time_point> deadline;
         /// Cancels the request when stop is requested.
         std::stop_token stop;
+        /// A larger response body fails the request (rather than truncating data).
+        std::size_t max_body_bytes = kMaxResponseBody;
     };
 
     struct Response {
@@ -166,7 +183,7 @@ namespace Orcha::Http {
 
             switch (abort) {
                 case Abort::Cancelled:
-                    throw std::runtime_error(std::string("HTTP request cancelled during ") + what);
+                    throw Cancelled(std::string("HTTP request cancelled during ") + what);
                 case Abort::Deadline:
                     throw std::runtime_error(std::string("HTTP request timed out during ") + what);
                 case Abort::Inactivity:
@@ -174,6 +191,10 @@ namespace Orcha::Http {
                                              std::to_string(req.timeout.count()) + " ms");
                 case Abort::None:
                     break;
+            }
+            if (result == http::error::body_limit) {
+                throw BodyTooLarge("HTTP response body is larger than " +
+                                         std::to_string(req.max_body_bytes) + " bytes");
             }
             if (result) {
                 throw beast::system_error(result);
@@ -219,9 +240,9 @@ namespace Orcha::Http {
                    },
                    [&resolver] { resolver.cancel(); });
 
-            // Read the (potentially large) body without Beast's 1 MiB default cap.
+            // Bounded, but not by Beast's 1 MiB default.
             http::response_parser<http::string_body> parser;
-            parser.body_limit(boost::none);
+            parser.body_limit(req.max_body_bytes);
 
             beast::flat_buffer buffer;
             auto hreq = make_request(req, u);

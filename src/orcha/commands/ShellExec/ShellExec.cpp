@@ -42,6 +42,9 @@ public:
                 result["error"]     = run.timed_out
                     ? "Timed out; process terminated"
                     : "Cancelled; process terminated";
+                if (run.output_truncated) {
+                    result["output_truncated"] = true;
+                }
                 return result;
             }
 
@@ -49,6 +52,9 @@ public:
             result["success"]   = (ok || !check_exit);
             result["exit_code"] = run.exit_code;
             result["output"]    = run.output;
+            if (run.output_truncated) {
+                result["output_truncated"] = true;   // more than the step may return (control.output_cap) was written
+            }
 
             if (check_exit && !ok) {
                 result["error"] = "Command exited with code " + std::to_string(run.exit_code);

@@ -7,7 +7,6 @@
 #include "Json.hpp"
 #include <fstream>
 #include <sstream>
-#include <unordered_set>
 
 namespace Orcha::Core {
 
@@ -149,21 +148,24 @@ namespace Orcha::Core {
     PluginManager::LoadResult PluginManager::load_plugins(const PluginSources& sources,
                                                           bool strict_dependencies) {
         std::vector<PluginMetadata> plugins;
+        std::map<std::string, PluginMetadata> bundled_fallbacks;
         for (auto& entry : sources.scan(*discovery_)) {
             if (entry.overrides) {
                 logger_->info("Uploaded plugin " + entry.meta.name + " " + entry.meta.version +
                               " overrides the bundled " + entry.overrides->version);
+                bundled_fallbacks.emplace(entry.meta.name, *entry.overrides);
             }
             plugins.push_back(std::move(entry.meta));
         }
         std::string where = sources.bundled.string();
         if (!sources.uploaded.empty()) where += " and " + sources.uploaded.string();
-        return load_plugin_list(std::move(plugins), where, strict_dependencies);
+        return load_plugin_list(std::move(plugins), where, strict_dependencies, bundled_fallbacks);
     }
 
     PluginManager::LoadResult PluginManager::load_plugin_list(std::vector<PluginMetadata> plugins,
                                                               const std::string& where,
-                                                              bool strict_dependencies) {
+                                                              bool strict_dependencies,
+                                                              const std::map<std::string, PluginMetadata>& bundled_fallbacks) {
         LoadResult result;
 
         if (plugins.empty()) {
@@ -226,11 +228,14 @@ namespace Orcha::Core {
         for (const auto& plugin : ordered_plugins) {
             result.load_order.push_back(plugin.name);
 
-            if (load_plugin(plugin.library_path)) {
+            const auto fallback = bundled_fallbacks.find(plugin.name);
+            auto loaded = load_with_fallback(plugin, fallback != bundled_fallbacks.end() ? &fallback->second : nullptr);
+            if (loaded.is_ok() && incompatible_upload(plugin.name)) result.fell_back_to_bundled.push_back(plugin.name);
+            if (loaded.is_ok()) {
                 result.loaded_count++;
             } else {
                 result.failed_count++;
-                logger_->error("Failed to load plugin: " + plugin.name);
+                logger_->error("Failed to load plugin: " + plugin.name + ": " + loaded.error());
             }
         }
 
@@ -244,6 +249,46 @@ namespace Orcha::Core {
     size_t PluginManager::load_plugins_from_directory_legacy(const std::filesystem::path& directory) {
         auto result = load_plugins_from_directory(directory, false);
         return result.loaded_count;
+    }
+
+    Result<void, std::string> PluginManager::load_with_fallback(const PluginMetadata& upload,
+                                                                const PluginMetadata* fallback) {
+        {
+            std::lock_guard lock(mutex_);
+            incompatible_uploads_.erase(upload.name);
+        }
+        auto loaded = try_load_plugin(upload.library_path);
+        // An upload built for another plugin ABI (say, before a server
+        // upgrade) gives way to the bundled plugin it overrides, rather than
+        // leaving the command missing.
+        if (loaded.is_err() && fallback && is_plugin_abi_mismatch(loaded.error())) {
+            const std::string reason = loaded.error();
+            logger_->warn("Uploaded plugin " + upload.name + " " + upload.version + " does not fit this server (" +
+                          reason + "); loading the bundled " + upload.name + " " + fallback->version +
+                          " instead. Rebuild it and upload it again.");
+            loaded = try_load_plugin(fallback->library_path);
+            if (loaded.is_ok()) {
+                std::lock_guard lock(mutex_);
+                incompatible_uploads_[upload.name] = IncompatibleUpload{upload.version, reason};
+            }
+        }
+        return loaded;
+    }
+
+    Result<void, std::string> PluginManager::load_effective(const std::string& name, const PluginSources& sources) {
+        for (const auto& entry : sources.scan(*discovery_)) {
+            if (entry.meta.name == name) {
+                return load_with_fallback(entry.meta, entry.overrides ? &*entry.overrides : nullptr);
+            }
+        }
+        return Result<void, std::string>::Err("No available plugin named: " + name);
+    }
+
+    std::optional<PluginManager::IncompatibleUpload> PluginManager::incompatible_upload(const std::string& name) const {
+        std::lock_guard lock(mutex_);
+        const auto it = incompatible_uploads_.find(name);
+        if (it == incompatible_uploads_.end()) return std::nullopt;
+        return it->second;
     }
 
     bool PluginManager::load_plugin(const std::filesystem::path& library_path) {
@@ -271,26 +316,21 @@ namespace Orcha::Core {
             }
         }
 
-        // Snapshot registered command names so we can attribute the newly
-        // registered command(s) to this plugin (the command name frequently
-        // differs from the plugin/library name).
-        std::unordered_set<std::string> before;
-        for (auto& n : registry_->list_commands()) {
-            before.insert(n);
+        // No name, no identity: never load it unchecked (a manifest without
+        // "name", or a library file called just "lib<ext>").
+        if (meta.name.empty()) {
+            const std::string reason = "Plugin " + library_path.string() +
+                " has no name (set \"name\" in its manifest.json, or rename the library)";
+            notify_error("unknown", reason);
+            return R::Err(reason);
         }
-
-        // Load through registry
-        if (auto loaded = registry_->try_load_command_library(library_path.string()); loaded.is_err()) {
+        // Load through the registry, which refuses a command not named like
+        // the plugin: the plugin's (signed) name is the command's identity.
+        if (auto loaded = registry_->try_load_command_library(library_path.string(), meta.name); loaded.is_err()) {
             notify_error(meta.name, "Failed to load library: " + library_path.string());
             return R::Err(loaded.error());
         }
-
-        std::vector<std::string> new_commands;
-        for (auto& n : registry_->list_commands()) {
-            if (!before.contains(n)) {
-                new_commands.push_back(n);
-            }
-        }
+        const std::vector<std::string> new_commands{meta.name};
 
         // Track plugin
         {
@@ -320,6 +360,7 @@ namespace Orcha::Core {
             if (it == loaded_plugins_.end()) {
                 return false;
             }
+            incompatible_uploads_.erase(name);   // whatever loads next decides anew
             auto cit = plugin_commands_.find(name);
             if (cit != plugin_commands_.end() && !cit->second.empty()) {
                 commands = cit->second;

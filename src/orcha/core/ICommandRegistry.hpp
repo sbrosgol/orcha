@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include "Result.hpp"
@@ -14,6 +16,17 @@ namespace Orcha::Core {
 
     // Forward declaration
     class ICommand;
+
+    /// Prefixes of try_load_command_library() refusals for a plugin built
+    /// for another plugin ABI version or toolchain (fingerprint).
+    inline constexpr std::string_view kAbiVersionRefusal = "was built for plugin ABI ";
+    inline constexpr std::string_view kAbiFingerprintRefusal = "was built with ";
+
+    /// Whether a load error says the plugin was built for another ABI.
+    [[nodiscard]] inline bool is_plugin_abi_mismatch(std::string_view load_error) {
+        return load_error.find(kAbiVersionRefusal) != std::string_view::npos ||
+               load_error.find(kAbiFingerprintRefusal) != std::string_view::npos;
+    }
 
     /**
      * @interface ICommandRegistry
@@ -63,15 +76,22 @@ namespace Orcha::Core {
     public:
         /**
          * @brief Load a command from a shared library.
-         * @param path Path to the shared library.
+         * @param path             Path to the shared library.
+         * @param expected_command The name the command must have (the plugin's
+         *        name, from its manifest or file name, which a signed upload
+         *        binds); checked before it is registered. nullopt: no check,
+         *        for tests that load a library directly (never in production).
          * @return Ok, or why it was refused (dlopen error, plugin ABI
-         *         mismatch, missing factory, name already registered, ...).
+         *         mismatch, missing factory, wrong command name, name already
+         *         registered, ...).
          */
-        [[nodiscard]] virtual Result<void, std::string> try_load_command_library(const std::string& path) = 0;
+        [[nodiscard]] virtual Result<void, std::string> try_load_command_library(
+            const std::string& path, const std::optional<std::string>& expected_command) = 0;
 
         /// try_load_command_library() for callers that only need success.
-        [[nodiscard]] bool load_command_library(const std::string& path) {
-            return try_load_command_library(path).is_ok();
+        [[nodiscard]] bool load_command_library(const std::string& path,
+                                                const std::optional<std::string>& expected_command) {
+            return try_load_command_library(path, expected_command).is_ok();
         }
 
         /**

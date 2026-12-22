@@ -241,13 +241,16 @@ namespace Orcha::Tests {
         ORCHA_ASSERT(res.step_results.size() == 2);
         ORCHA_ASSERT(res.step_results[1].output.at("echoed").get<std::string>() == "got hi");
 
-        // A reference to an unknown step name resolves to empty (not an error).
-        auto def2 = Workflow::WorkflowDefinition::from_json(
-            Orcha::Json::parse(
+        // A reference to an unknown step name is an invalid definition (it
+        // used to resolve silently to an empty string).
+        bool rejected = false;
+        try {
+            (void)Workflow::WorkflowDefinition::from_json(Orcha::Json::parse(
                 R"({"steps":[{"command":"echo","params":{"message":"x {{steps.nope.output.echoed}}"}}]})"));
-        auto res2 = engine.execute(def2);
-        ORCHA_ASSERT(res2.success);
-        ORCHA_ASSERT(res2.step_results[0].output.at("echoed").get<std::string>() == "x ");
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        ORCHA_ASSERT(rejected);
 
         std::cout << "[PASS] test_named_step_reference\n";
     }

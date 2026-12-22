@@ -5,6 +5,7 @@
 
 #include "CommandRegistry.hpp"
 #include <dlfcn.h>
+#include <string_view>
 
 namespace Orcha::Core {
 
@@ -26,7 +27,8 @@ namespace Orcha::Core {
 
     } // namespace
 
-    Result<void, std::string> CommandRegistry::try_load_command_library(const std::string& path) {
+    Result<void, std::string> CommandRegistry::try_load_command_library(const std::string& path,
+                                                                        const std::optional<std::string>& expected_command) {
         // Every refusal is logged and returned, so callers (plugin install)
         // can tell the admin why.
         const auto fail = [this](std::string reason) {
@@ -44,11 +46,23 @@ namespace Orcha::Core {
         dlerror();
         const auto abi_func = reinterpret_cast<PluginAbiVersionFunc>(
             dlsym(handle, "orcha_plugin_abi_version"));
-        if (!abi_func || abi_func() != kPluginAbiVersion) {
-            return fail("Plugin " + path + " was built for plugin ABI " +
-                        (abi_func ? std::to_string(abi_func()) : std::string("1 (unversioned)")) +
+        const int plugin_abi = abi_func ? abi_func() : 1;
+        if (plugin_abi != kPluginAbiVersion) {
+            return fail("Plugin " + path + " " + std::string(kAbiVersionRefusal) +
+                        (abi_func ? std::to_string(plugin_abi) : std::string("1 (unversioned)")) +
                         ", host requires " + std::to_string(kPluginAbiVersion) +
                         "; rebuild it against the current core/ICommand.hpp");
+        }
+        const auto fingerprint_func = reinterpret_cast<PluginAbiFingerprintFunc>(
+            dlsym(handle, "orcha_plugin_abi_fingerprint"));
+        const char* fingerprint = fingerprint_func ? fingerprint_func() : nullptr;
+        if (!fingerprint || std::string_view(fingerprint) != kPluginAbiFingerprint) {
+            // Bounded: the string comes from the plugin.
+            return fail("Plugin " + path + " " + std::string(kAbiFingerprintRefusal) +
+                        (fingerprint ? std::string(std::string_view(fingerprint).substr(0, 200))
+                                     : std::string("no build fingerprint")) +
+                        ", host has " + kPluginAbiFingerprint +
+                        "; rebuild it with the same compiler, standard library and nlohmann/json");
         }
 
         dlerror(); // Clear any existing error
@@ -82,7 +96,25 @@ namespace Orcha::Core {
             }
         });
 
-        const std::string cmd_name = cmd->name();
+        // name() is plugin code: it decides whether the plugin is accepted, so
+        // a throw is a refusal like a throwing factory, not an escape.
+        std::string cmd_name;
+        try {
+            cmd_name = cmd->name();
+        } catch (const std::exception& ex) {
+            return fail("Plugin in " + path + " threw from name(): " + ex.what());
+        } catch (...) {
+            return fail("Plugin in " + path + " threw from name()");
+        }
+        // A plugin is one command, named like the plugin. The plugin's name is
+        // what a signed upload binds and what key scopes and override_bundled
+        // are checked against, so a library may not register any other name
+        // (e.g. an upload allowed to sign "acme-x" registering "echo").
+        if (expected_command && cmd_name != *expected_command) {
+            return fail("Plugin " + path + " registers the command '" + cmd_name + "', but its plugin name is '" +
+                        *expected_command + "'. A plugin's command must be named like the plugin: rename "
+                        "the command, or set \"name\": \"" + cmd_name + "\" in its manifest.json.");
+        }
 
         {
             std::unique_lock lock(mutex_);

@@ -19,9 +19,16 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <vector>
 #include <string>
 
 namespace Orcha::Jobs {
+
+    /// run_job()'s arguments do not bind to the job's inputs (no run was created).
+    class InvalidArguments : public std::invalid_argument {
+    public:
+        using std::invalid_argument::invalid_argument;
+    };
 
     class JobService {
     public:
@@ -43,14 +50,35 @@ namespace Orcha::Jobs {
 
         [[nodiscard]] std::shared_ptr<IJobStore> store() const { return store_; }
 
+        /// Largest bound arguments (workflow.max_step_output_bytes, as the
+        /// engine applies when it binds again).
+        void set_max_argument_bytes(std::size_t bytes) { max_argument_bytes_ = bytes; }
+        /// The engine's concurrency and loop limits, checked when a definition is saved or submitted.
+        void set_definition_limits(const Workflow::DefinitionLimits& limits) { definition_limits_ = limits; }
+
+        /// Why @p definition exceeds the server's limits (a 400), or nothing.
+        [[nodiscard]] std::optional<std::string> limits_error(const Workflow::WorkflowDefinition& definition) const {
+            return Workflow::definition_limits_error(definition.steps, definition_limits_);
+        }
+
+        /**
+         * @brief @p arguments (an object or null) bound to @p definition's
+         *        inputs, for RunQueue::submit (Workflow::bind_inputs).
+         * @throws std::invalid_argument if they do not bind.
+         */
+        [[nodiscard]] Orcha::Json bind_arguments(const Workflow::WorkflowDefinition& definition,
+                                                 const Orcha::Json& arguments) const {
+            return Workflow::bind_inputs(definition, arguments, max_argument_bytes_);
+        }
+
         /**
          * @brief Execute a run that already exists in the store and persist
          *        its progress (running) and outcome.
          *
          * The run is cancelled through the ExecutionContext stop token of the
          * calling thread (RunQueue installs one per run) or by server
-         * shutdown; a run that fails after cancellation was requested is
-         * recorded as cancelled. The final status is always persisted (if the
+         * shutdown. It is recorded as cancelled only if the cancel ended it
+         * (WorkflowResult::cancelled): a run that failed first stays failed. The final status is always persisted (if the
          * result cannot be stored, it is dropped and the error says so).
          * Never throws.
          *
@@ -67,28 +95,41 @@ namespace Orcha::Jobs {
             try {
                 auto def = Workflow::WorkflowDefinition::from_json(definition);
                 if (def.name.empty()) def.name = name;
+                // Ad-hoc runs never get server secrets, however they were
+                // submitted (POST /workflow refuses them up front).
+                if (def.declares_secrets && !run.job_id) {
+                    throw std::invalid_argument(Workflow::kSecretsNeedStoredJob);
+                }
                 auto engine = engine_factory_();
-                auto result = engine->execute(def);
+                Workflow::ExecutionContext::RunIdScope run_scope(run.id);
+                // The real values (sensitive ones included) come in memory
+                // from submit; run.inputs is the redacted copy.
+                auto result = engine->execute(def, run.arguments);
+                run.arguments = Orcha::Json(nullptr);
+                // With defaults applied (runs queued without binding, e.g.
+                // by the scheduler); kept as queued if they did not bind.
+                if (!result.inputs.is_null() && result.inputs != run.inputs) {
+                    run.inputs = std::move(result.inputs);
+                    run.inputs_stored = false;
+                }
+                run.outputs = std::move(result.outputs);
+                run.caller_outputs = std::move(result.caller_outputs);
 
-                run.status = result.success ? run_status::Success : run_status::Failed;
+                run.status = result.success ? run_status::Success
+                           : result.cancelled ? run_status::Cancelled
+                                              : run_status::Failed;
                 run.error = result.error_message;
                 run.result = result.to_json();
+                if (run.status == run_status::Cancelled && run.error.empty()) run.error = "Cancelled";
             } catch (const std::exception& ex) {
-                run.status = run_status::Failed;
-                run.error = ex.what();
+                run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
+                run.error = ex.what();   // the engine masks the run's secrets out of it
                 run.result = Orcha::Json(nullptr);
-                if (logger_) logger_->error("Run " + run.id + " threw: " + ex.what());
+                if (logger_) logger_->error("Run " + run.id + " threw: " + run.error);
             } catch (...) {
-                run.status = run_status::Failed;
+                run.status = cancel_requested() ? run_status::Cancelled : run_status::Failed;
                 run.error = "Unknown error while executing the run";
                 run.result = Orcha::Json(nullptr);
-            }
-
-            if (run.status != run_status::Success &&
-                (Workflow::ExecutionContext::stop_token().stop_requested() ||
-                 shutdown_.stop_requested())) {
-                run.status = run_status::Cancelled;
-                if (run.error.empty()) run.error = "Cancelled";
             }
 
             run.finished_at = now_iso_utc();
@@ -98,6 +139,8 @@ namespace Orcha::Jobs {
                                             "; storing its status without it");
                 RunRecord fallback = run;
                 fallback.result = Orcha::Json(nullptr);
+                fallback.outputs = Orcha::Json(nullptr);
+                fallback.inputs_stored = true;   // write nothing more (nothing to seal)
                 fallback.error = (run.error.empty() ? "" : run.error + "; ") +
                                  "the run's result could not be stored";
                 if (store_->update_run(fallback)) run = std::move(fallback);
@@ -112,10 +155,14 @@ namespace Orcha::Jobs {
          * runner slot, under the parent's deadline and cancellation. Top-level
          * runs go through RunQueue instead.
          *
+         * @param arguments Values for the job's inputs (an object, or null).
          * @return The persisted RunRecord, or nullopt if the job does not exist.
+         * @throws InvalidArguments if @p arguments do not bind (before any
+         *         run is stored).
          */
         [[nodiscard]] std::optional<RunRecord> run_job(
-            const std::string& job_id, const std::string& trigger) {
+            const std::string& job_id, const std::string& trigger,
+            const Orcha::Json& arguments = Orcha::Json(nullptr)) {
 
             auto job = store_->get_job(job_id);
             if (!job) {
@@ -123,6 +170,23 @@ namespace Orcha::Jobs {
             }
 
             RunRecord run;
+            // An invalid stored definition is left to execute(), which
+            // records the failed run as before.
+            std::optional<Workflow::WorkflowDefinition> def;
+            try {
+                def = Workflow::WorkflowDefinition::from_json(job->definition);
+            } catch (const std::exception&) {}
+            if (def) {
+                try {
+                    run.arguments = bind_arguments(*def, arguments);
+                    // Redacted: its own sensitive inputs, and any value the
+                    // parent run treats as secret.
+                    run.inputs = Workflow::redact_inputs(*def, run.arguments,
+                                                         Workflow::ExecutionContext::secrets());
+                } catch (const std::invalid_argument& ex) {
+                    throw InvalidArguments(ex.what());
+                }
+            }
             run.job_id = job_id;
             run.trigger = trigger;
             run.status = run_status::Running;
@@ -132,11 +196,58 @@ namespace Orcha::Jobs {
             return execute(std::move(run), job->definition, job->name);
         }
 
+        /// A saved job whose definition no longer parses, and why.
+        struct InvalidJob {
+            std::string id;
+            std::string name;
+            std::string error;
+            /// Only its schedule cannot run it (a required input).
+            bool schedule_only = false;
+        };
+
+        /**
+         * @brief Saved jobs whose definitions the current validation rejects
+         *        (e.g. saved before a rule was added): every run of them fails.
+         *        main() logs them at startup so they can be fixed.
+         */
+        [[nodiscard]] std::vector<InvalidJob> invalid_jobs() const {
+            std::vector<InvalidJob> out;
+            for (const auto& job : store_->list_jobs()) {
+                try {
+                    if (auto error = schedule_error(job, Workflow::WorkflowDefinition::from_json(job.definition))) {
+                        out.push_back({job.id, job.name, *error, true});
+                    }
+                } catch (const std::exception& ex) {
+                    out.push_back({job.id, job.name, ex.what()});
+                }
+            }
+            return out;
+        }
+
+        /// Why @p job cannot be scheduled with @p definition (a scheduled run
+        /// supplies no arguments), or nullopt.
+        [[nodiscard]] static std::optional<std::string> schedule_error(
+            const JobDefinition& job, const Workflow::WorkflowDefinition& definition) {
+            if (!job.schedule_cron || job.schedule_cron->empty()) return std::nullopt;
+            if (auto input = Workflow::first_required_input(definition)) {
+                return "job has a schedule but input '" + *input + "' has no default";
+            }
+            return std::nullopt;
+        }
+
     private:
+        /// A run that threw before reporting how it ended counts as cancelled
+        /// if a cancel was requested.
+        [[nodiscard]] bool cancel_requested() const {
+            return Workflow::ExecutionContext::stop_token().stop_requested() || shutdown_.stop_requested();
+        }
+
         std::shared_ptr<IJobStore> store_;
         EngineFactory engine_factory_;
         std::shared_ptr<Utils::ILogger> logger_;
         std::stop_token shutdown_;
+        std::size_t max_argument_bytes_ = 1024 * 1024;
+        Workflow::DefinitionLimits definition_limits_;
     };
 
 } // namespace Orcha::Jobs

@@ -4,13 +4,19 @@
 
 #pragma once
 
+#include "AdminConfig.hpp"
 #include "PluginUploadConfig.hpp"
+#include "ServerConfig.hpp"
 #include "../core/PluginSources.hpp"
 #include "IConfiguration.hpp"
-#include <vector>
-#include <string>
+#include <filesystem>
 #include <functional>
+#include <system_error>
+#include <optional>
+#include <ostream>
 #include <regex>
+#include <string>
+#include <vector>
 
 namespace Orcha::Config {
 
@@ -229,7 +235,9 @@ namespace Orcha::Config {
             result.add_warning("plugins.upload.enabled",
                 "Plugin uploads are on: admins can install signed plugins, whose code runs in the server",
                 "Keep the signing key private and the admin password strong");
-            if (!config.get_bool("admin.auth_required", true)) {
+            // auth_required=false is overridden on an exposed bind (AdminConfig::for_bind).
+            const bool exposed = !ServerConfig::is_loopback_host(config.get_string("server.host", "127.0.0.1"));
+            if (!AdminConfig::from_config(config).for_bind(exposed).auth_required) {
                 result.add_warning("plugins.upload.enabled",
                     "Ignored: uploads need admin.auth_required: true");
             }
@@ -304,6 +312,44 @@ namespace Orcha::Config {
                         "Runs mostly wait on child processes and network; a few dozen is usually plenty");
                 }
             }
+            if (auto v = config.get_string("secrets.directory"); v && !v->empty()) {
+                std::error_code ec;
+                if (std::filesystem::exists(*v, ec) && !std::filesystem::is_directory(*v, ec)) {
+                    result.add_error("secrets.directory", "Is not a directory",
+                                     "Name the directory holding one file per secret (e.g. /run/secrets)");
+                } else if (!std::filesystem::exists(*v, ec)) {
+                    result.add_warning("secrets.directory", "Does not exist (yet)",
+                                       "Runs that use {{secrets...}} fail until it holds the secret files");
+                }
+                // The server secret would be readable by any workflow (it is
+                // refused at run time too; this says so at start).
+                std::string key = config.get_string("jobs.secret_file").value_or("");
+                if (key.empty()) {
+                    const auto db = config.get_string("jobs.db_path").value_or("./orcha-jobs.db");
+                    if (!db.empty() && db != ":memory:") key = db + ".key";
+                }
+                if (!key.empty()) {
+                    const auto dir = std::filesystem::weakly_canonical(*v, ec);
+                    const auto parent = std::filesystem::weakly_canonical(
+                        std::filesystem::absolute(key, ec).parent_path(), ec);
+                    if (!dir.empty() && dir == parent) {
+                        result.add_error("secrets.directory", "Holds the server secret (" + key + ")",
+                                         "Keep jobs.secret_file and the job database out of secrets.directory");
+                    }
+                }
+            }
+            if (auto v = config.get_string("secrets.env_prefix"); v && !v->empty() &&
+                (v->starts_with("ORCHA_") || std::string_view("ORCHA_").starts_with(*v))) {
+                result.add_error("secrets.env_prefix", "Overlaps ORCHA_, the variables configuration reads",
+                                 "Use a prefix of its own, e.g. APP_SECRET_");
+            }
+            if (auto v = config.get_string("jobs.secret_file"); v && !v->empty()) {
+                std::error_code ec;
+                if (std::filesystem::is_directory(*v, ec)) {
+                    result.add_error("jobs.secret_file", "Is a directory",
+                                     "Name the file that holds (or will hold) the server secret");
+                }
+            }
             if (auto v = config.get_int("jobs.max_runs"); v && *v < 0) {
                 result.add_error("jobs.max_runs", "Cannot be negative",
                                  "Use 0 to keep every run");
@@ -315,6 +361,27 @@ namespace Orcha::Config {
             if (auto v = config.get_int("server.max_wait_ms"); v && *v < 0) {
                 result.add_error("server.max_wait_ms", "Cannot be negative",
                                  "Use 0 to never wait (POST /workflow always answers 202)");
+            }
+
+            // Per-run resource limits (each run, nested run_job runs included).
+            for (const char* key : {"workflow.max_parallel_steps", "workflow.max_steps",
+                                    "workflow.max_step_output_bytes", "workflow.max_run_output_bytes",
+                                    "workflow.cleanup_timeout_ms", "workflow.max_strands",
+                                    "workflow.max_executed_activities"}) {
+                if (auto v = config.get_int(key); v && *v < 1) {
+                    result.add_error(key, "Must be at least 1", "Raise it instead of disabling the limit");
+                }
+            }
+            if (auto parallel = config.get_int("workflow.max_parallel_steps"); parallel && *parallel > 256) {
+                result.add_warning("workflow.max_parallel_steps",
+                    "Each parallel step uses its own thread (" + std::to_string(*parallel) + " per run)",
+                    "A few dozen is usually plenty");
+            }
+            if (auto step = config.get_int("workflow.max_step_output_bytes"),
+                     run = config.get_int("workflow.max_run_output_bytes");
+                step && run && *step > *run) {
+                result.add_warning("workflow.max_step_output_bytes",
+                    "Larger than workflow.max_run_output_bytes, so a single step can't reach it");
             }
 
             // Circuit breaker thresholds (workflows opt in with "circuit_breaker": true)
@@ -333,5 +400,19 @@ namespace Orcha::Config {
 
         std::vector<CustomValidator> custom_validators_;
     };
+
+    /**
+     * @brief Validate the final configuration (file + environment) at startup.
+     *
+     * Writes every issue to @p out, one per line. Returns false if any is an
+     * error: the caller must not start with values that are out of range or
+     * unusable (e.g. a port of 70000 would otherwise wrap to 4464).
+     */
+    [[nodiscard]] inline bool check_startup_config(const IConfiguration& config, std::ostream& out) {
+        const auto result = ConfigValidator{}.validate(config);
+        for (const auto& issue : result.issues) out << "[Orcha] config " << issue.to_string() << "\n";
+        if (!result.valid) out << "[Orcha] Refusing to start: fix the configuration errors above.\n";
+        return result.valid;
+    }
 
 } // namespace Orcha::Config

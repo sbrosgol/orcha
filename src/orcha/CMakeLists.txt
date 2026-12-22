@@ -93,8 +93,13 @@ add_library(workflow STATIC
         workflow/WorkflowEngine.cpp
         workflow/WorkflowEngine.hpp
         workflow/IWorkflowEngine.hpp
+        workflow/IdempotencyKey.cpp
+        workflow/IdempotencyKey.hpp
+        workflow/Expression.cpp
+        workflow/Expression.hpp
 )
-target_link_libraries(workflow PUBLIC core utils logger PRIVATE yaml_json)
+# OpenSSL: HMAC for step idempotency keys (IdempotencyKey.hpp does not include it).
+target_link_libraries(workflow PUBLIC core utils logger PRIVATE yaml_json OpenSSL::Crypto)
 
 # Jobs persistence (SQLite-backed job/run store + execution service)
 add_library(jobs STATIC
@@ -108,9 +113,12 @@ add_library(jobs STATIC
         jobs/JobScheduler.hpp
         jobs/RunQueue.cpp
         jobs/RunQueue.hpp
+        jobs/FieldCipher.cpp
+        jobs/FieldCipher.hpp
 )
+# OpenSSL: AES-GCM for run arguments/outputs at rest (FieldCipher.hpp does not include it).
 target_link_libraries(jobs PUBLIC core workflow logger
-        unofficial::sqlite3::sqlite3)
+        unofficial::sqlite3::sqlite3 PRIVATE OpenSSL::Crypto)
 
 add_library(agent STATIC
         agent/CommandAgent.cpp
@@ -122,6 +130,9 @@ add_library(agent STATIC
         agent/HttpBody.hpp
         agent/IRouteHandler.hpp
         agent/AuthMiddleware.hpp
+        agent/AdminAccount.cpp
+        agent/AdminAccount.hpp
+        agent/routes/SetupRoute.hpp
         agent/dashboard_embedded.hpp
         agent/routes/HealthRoute.hpp
         agent/routes/WorkflowRoute.hpp
@@ -138,6 +149,8 @@ add_library(agent STATIC
 
 # Boost.Beast (header-only) powers the HTTP server; needs Boost::system + threads.
 target_link_libraries(agent PUBLIC core workflow jobs yaml_json plugin_install Boost::thread Boost::system logger)
+# Admin account hashing (PBKDF2); AdminAccount.hpp does not include OpenSSL.
+target_link_libraries(agent PRIVATE OpenSSL::Crypto)
 
 # Main executable
 add_executable(orcha
@@ -206,7 +219,10 @@ add_executable(test_new_features
 )
 # jobs brings workflow/core/nlohmann_json/sqlite transitively; config brings yaml-cpp;
 # agent brings the HTTP server (Boost.Beast) for the shutdown tests.
-target_link_libraries(test_new_features PRIVATE agent config OpenSSL::Crypto)   # agent brings jobs; OpenSSL signs test uploads
+target_link_libraries(test_new_features PRIVATE agent config OpenSSL::Crypto   # agent brings jobs; OpenSSL signs test uploads
+        Boost::url OpenSSL::SSL)   # commands/HttpClient.hpp (limit tests)
+# Lets tests read checked-in files (e.g. orcha.yaml.example).
+target_compile_definitions(test_new_features PRIVATE ORCHA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Test-only plugin used by the registry lifetime regression test (a command that
 # is still executing when it is unregistered).
@@ -224,6 +240,38 @@ target_compile_definitions(orcha_test_legacy_plugin PRIVATE ORCHA_TEST_LEGACY_AB
 add_dependencies(test_new_features orcha_test_legacy_plugin)
 target_compile_definitions(test_new_features PRIVATE
         ORCHA_TEST_LEGACY_PLUGIN_PATH="$<TARGET_FILE:orcha_test_legacy_plugin>")
+
+# Same plugin with the current ABI version but another build fingerprint
+# (standard library / language mode / JSON library); the registry must refuse it.
+add_library(orcha_test_foreign_plugin MODULE tests/plugins/SlowTestPlugin.cpp)
+target_link_libraries(orcha_test_foreign_plugin PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(orcha_test_foreign_plugin PRIVATE ORCHA_TEST_FOREIGN_FINGERPRINT)
+add_dependencies(test_new_features orcha_test_foreign_plugin)
+target_compile_definitions(test_new_features PRIVATE
+        ORCHA_TEST_FOREIGN_PLUGIN_PATH="$<TARGET_FILE:orcha_test_foreign_plugin>")
+
+# Same plugin, but its command is always "echo" whatever it is named: a plugin
+# claiming a command it was not named (or signed) for; the loader must refuse it.
+add_library(orcha_test_impostor_plugin MODULE tests/plugins/SlowTestPlugin.cpp)
+target_link_libraries(orcha_test_impostor_plugin PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(orcha_test_impostor_plugin PRIVATE ORCHA_TEST_COMMAND_NAME="echo")
+add_dependencies(test_new_features orcha_test_impostor_plugin)
+target_compile_definitions(test_new_features PRIVATE
+        ORCHA_TEST_IMPOSTOR_PLUGIN_PATH="$<TARGET_FILE:orcha_test_impostor_plugin>")
+
+# Never ASan-instrument these fixtures. The upload tests load copies of
+# them in turn at the same address (install, refused legacy upgrade, rollback
+# reload), and ASan on macOS does not unregister an unloaded image's globals:
+# the reloaded plugin's own string literals are then reported as
+# global-buffer-overflow, which aborted every sanitizer run of the suite.
+# The host code under test (registry, installer, lifetimes) stays instrumented,
+# and use after unload still faults because the image is unmapped.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(orcha_test_slow_plugin PRIVATE -fno-sanitize=address)
+    target_compile_options(orcha_test_legacy_plugin PRIVATE -fno-sanitize=address)
+    target_compile_options(orcha_test_impostor_plugin PRIVATE -fno-sanitize=address)
+    target_compile_options(orcha_test_foreign_plugin PRIVATE -fno-sanitize=address)
+endif()
 
 # Timeout/cancellation tests drive the real shell_exec and http_request plugins.
 foreach(plugin ShellExec HttpRequest)

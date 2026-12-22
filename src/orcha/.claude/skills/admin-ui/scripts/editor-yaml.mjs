@@ -70,7 +70,7 @@ await ev(`document.querySelector('.tab[data-deftab=json]').click(); 1`); await s
 const j = JSON.parse(await val('jDef'));
 check('YAML -> JSON keeps types and order', await tab() === 'json' && j.steps[0].params.message === '007' && Object.keys(j).join() === 'rollback,circuit_breaker,steps', j);
 await ev(`document.querySelector('.tab[data-deftab=visual]').click(); 1`); await sleep(600);
-check('JSON -> visual', await tab() === 'visual' && await ev(`document.querySelectorAll('.step-card').length`) === 1);
+check('JSON -> visual', await tab() === 'visual' && await ev(`document.querySelectorAll('.dz-card').length`) === 1);
 
 // Import a whole job (file picker); the edited definition is replaced only after a confirm.
 await b.setFiles('#defFile', [jobFile]); await sleep(800);

@@ -172,6 +172,7 @@ namespace Orcha::Agent::Routes {
                 {"System",   "Health and discovery"},
                 {"Workflow", "Ad-hoc workflow execution"},
                 {"Commands", "Available command plugins"},
+                {"Admin",    "First-run setup of the admin account"},
                 {"Jobs",     "Saved workflow definitions (admin)"},
                 {"Runs",     "Execution history (admin)"},
                 {"Plugins",  "Plugin lifecycle (admin)"},
@@ -225,6 +226,9 @@ namespace Orcha::Agent::Routes {
             schemas["JobInput"]         = schema_job_input();
             schemas["JobsList"]         = schema_jobs_list();
             schemas["DefinitionConversion"] = schema_definition_conversion();
+            schemas["DefinitionValidation"] = schema_definition_validation();
+            schemas["SetupStatus"]      = schema_setup_status();
+            schemas["SetupRequest"]     = schema_setup_request();
             schemas["RunRecord"]        = schema_run_record();
             schemas["RunsList"]         = schema_runs_list();
             schemas["PluginInfo"]       = schema_plugin_info();
@@ -296,14 +300,144 @@ namespace Orcha::Agent::Routes {
             props["name"] = type_with_desc("string",
                 "Optional step name, referenced as {{steps.<name>.output...}}");
             props["parallel"] = type_with_desc("boolean",
-                "Run concurrently with the following steps");
+                "Run concurrently with the following steps; if it fails, the run "
+                "stops and steps still running beside it are cancelled");
             props["timeout_ms"] = type_with_desc("integer",
                 "Step time limit in ms (default: workflow.default_timeout_ms); "
-                "the step fails as timed out when exceeded");
+                "the step fails as timed out when exceeded. On a block: a limit for everything in it; the block "
+                "then fails as timed out (catchable by an enclosing try)");
+            value retry = value::object();
+            retry["type"] = "object";
+            retry["additionalProperties"] = false;
+            retry["description"] =
+                "Retry the command after a failure of its own (an error, or its own timeout_ms, "
+                "which applies to each attempt), with exponential backoff. Never retried: a cancel, "
+                "the workflow deadline, an output limit, an open circuit, or an output with "
+                "\"retryable\": false. Commands may run more than once: use it only for steps "
+                "that are safe to repeat";
+            value rp = value::object();
+            const auto ranged = [&](const char* type, const char* desc, double lo, double hi, double def) {
+                value v = type_with_desc(type, desc);
+                v["minimum"] = lo;
+                v["maximum"] = hi;
+                v["default"] = def;
+                return v;
+            };
+            rp["max_attempts"] = ranged("integer", "Attempts in all, the first included", 1, 10, 3);
+            rp["initial_delay_ms"] = ranged("integer", "Backoff before the 2nd attempt", 0, 300000, 1000);
+            rp["multiplier"] = ranged("number", "Backoff growth per attempt", 1, 10, 2);
+            rp["max_delay_ms"] = ranged("integer", "Backoff cap (at least initial_delay_ms)", 0, 300000, 30000);
+            value jitter = type_with_desc("string", "full: each backoff is random in [0, delay] (default); none: exact");
+            jitter["enum"] = value::array({"full", "none"});
+            rp["jitter"] = jitter;
+            value retry_on = type_with_desc("array", "Which failures to retry; default [\"error\", \"timeout\"]");
+            retry_on["items"] = value::object({{"type", "string"}, {"enum", value::array({"error", "timeout"})}});
+            retry_on["minItems"] = 1;
+            retry_on["maxItems"] = 2;
+            retry_on["uniqueItems"] = true;
+            rp["retry_on"] = retry_on;
+            retry["properties"] = rp;
+            props["retry"] = retry;
+            // Composite activities (blocks): an item without "command" that
+            // has exactly one of the block kind keys.
+            const auto list = [&](const std::string& desc) {
+                value l = type_with_desc("array", desc);
+                l["items"] = ref("WorkflowStep");
+                return l;
+            };
+            props["if"] = type_with_desc("string",
+                "Block: a condition (expression, e.g. \"steps.check.output.status == 200\"); runs 'then' "
+                "when true, else 'else'");
+            props["then"] = list("if: activities run when the condition is true");
+            props["else"] = list("if: activities run when it is false (optional)");
+            props["switch"] = type_with_desc("string",
+                "Block: a value (expression); runs the first case whose 'when' equals it, else 'default'. "
+                "No match and no default fails the block");
+            value cases = type_with_desc("array", "switch: the cases, in order");
+            value case_item = type_of("object");
+            case_item["additionalProperties"] = false;
+            case_item["required"] = value::array({"when", "steps"});
+            case_item["properties"] = value::object({
+                {"when", type_with_desc("string", "A scalar, or an array of scalars, compared as JSON (1 == 1.0)")},
+                {"steps", list("Activities run for this case")}});
+            case_item["properties"]["when"].erase("type");
+            cases["items"] = case_item;
+            cases["minItems"] = 1;
+            props["cases"] = cases;
+            props["default"] = list("switch: activities run when no case matches (optional; [] for none)");
+            props["sequence"] = list("Block: activities run in order");
+            props["fail"] = type_with_desc("string", "Block: fail with this message (placeholders allowed)");
+            props["try"] = list("Block: activities whose catchable failures 'catch' handles; 'finally' runs after them in any case");
+            value catch_prop = type_with_desc("object",
+                "try: activities run when the body fails with a catchable failure (a list, or {on, steps} to catch "
+                "only some kinds); {{error.message}}, {{error.failure}} and {{error.path}} describe it. If catch "
+                "succeeds, the block succeeds");
+            catch_prop.erase("type");
+            value catch_on = type_with_desc("array", "Failure kinds caught (default: all catchable ones)");
+            catch_on["items"] = value::object({{"type", "string"},
+                {"enum", value::array({"command", "validation", "not_found", "circuit_open", "timeout", "limit"})}});
+            catch_on["minItems"] = 1;
+            catch_on["uniqueItems"] = true;
+            value catch_object = type_of("object");
+            catch_object["additionalProperties"] = false;
+            catch_object["required"] = value::array({"steps"});
+            catch_object["properties"] = value::object({{"on", catch_on}, {"steps", list("Activities run when it catches")}});
+            catch_prop["oneOf"] = value::array({list("Activities run on any catchable failure"), catch_object});
+            props["catch"] = catch_prop;
+            props["finally"] = list("try: activities run after the body (and catch) on success, failure or a stop "
+                                    "(only a shutdown stops them; not under the try's own timeout_ms); after a stop they share "
+                                    "workflow.cleanup_timeout_ms");
+            value finally_timeout = type_with_desc("integer", "try: time limit for finally, in ms");
+            finally_timeout["minimum"] = 1;
+            finally_timeout["maximum"] = 300000;
+            props["finally_timeout_ms"] = finally_timeout;
+            // branches / foreach / while (slice 2c)
+            value branch_object = type_of("object");
+            branch_object["additionalProperties"] = false;
+            branch_object["required"] = value::array({"steps"});
+            branch_object["properties"] = value::object({{"name", type_of("string")},
+                                                          {"steps", list("The branch's activities")}});
+            value branch = type_with_desc("object", "A branch: a list of activities, or {name, steps}");
+            branch.erase("type");
+            branch["oneOf"] = value::array({list("The branch's activities"), branch_object});
+            value branches = type_with_desc("array", "Block: lists run at the same time, each on its own strand "
+                                                     "(1-64); the output is an array, one entry per branch");
+            branches["items"] = branch;
+            branches["minItems"] = 1;
+            branches["maxItems"] = 64;
+            props["branches"] = branches;
+            value completion = type_with_desc("string",
+                "branches: \"all\" (default), \"any\", or how many branches must succeed; the rest are cancelled "
+                "once it is reached, and the block fails once it cannot be");
+            completion.erase("type");
+            completion["oneOf"] = value::array({value::object({{"type", "string"}, {"enum", value::array({"all", "any"})}}),
+                                                value::object({{"type", "integer"}, {"minimum", 1}, {"maximum", 64}})});
+            props["completion"] = completion;
+            props["foreach"] = type_with_desc("string",
+                "Block: an expression giving an array; 'steps' runs once per item, with {{loop.item}} and "
+                "{{loop.index}} (loops.<name>.item for an enclosing loop). The output is an array of the iterations' outputs");
+            props["while"] = type_with_desc("string",
+                "Block: a condition; 'steps' runs while it is true, at most 'max_iterations' times (more fails the "
+                "block, limit)");
+            props["steps"] = list("foreach / while: the body");
+            value max_parallel = type_with_desc("integer", "foreach: iterations at once (default 1: in order; at most "
+                                                           "workflow.max_parallel_steps)");
+            max_parallel["minimum"] = 1;
+            max_parallel["maximum"] = 64;
+            props["max_parallel"] = max_parallel;
+            value max_iterations = type_with_desc("integer", "while: the most iterations (required)");
+            max_iterations["minimum"] = 1;
+            max_iterations["maximum"] = 100000;
+            props["max_iterations"] = max_iterations;
+            value test = type_with_desc("string", "while: test the condition before each iteration (default) or "
+                                                  "after each one (it then reads the body's step names)");
+            test["enum"] = value::array({"before", "after"});
+            props["test"] = test;
+            props["description"] = type_with_desc("string", "Free text (blocks)");
+            s["description"] = "A command step (has 'command'), or a block: an item without 'command' with exactly "
+                               "one of if, switch, sequence, branches, foreach, while, try, fail. Blocks refuse "
+                               "unknown keys; they take timeout_ms (not fail), but not parallel or retry yet.";
             s["properties"] = props;
-            value req = value::array();
-            req[0] = "command";
-            s["required"] = req;
             return s;
         }
 
@@ -328,6 +462,43 @@ namespace Orcha::Agent::Routes {
             props["circuit_breaker"] = type_with_desc("boolean",
                 "Consult per-command circuit breakers: an open circuit fails the step "
                 "without running it. Default false");
+            value input = value::object();
+            input["type"] = "object";
+            value input_type = type_with_desc("string", "Default any");
+            input_type["enum"] = value::array({"string", "integer", "number", "boolean", "object", "array", "any"});
+            input["properties"] = value{{"type", input_type},
+                                        {"default", type_with_desc("object",
+                                            "Any JSON value of the input's type (null allowed); without "
+                                            "a default the input is required")},
+                                        {"description", type_of("string")},
+                                        {"sensitive", type_with_desc("boolean",
+                                            "The value is a secret (type string only): it is shown and stored as "
+                                            "\"***\", and masked in step output, errors and logs. No non-null default")}};
+            value inputs = type_with_desc("object",
+                "Declared inputs by name ([A-Za-z_][A-Za-z0-9_]*, at most 64 characters, 100 inputs). "
+                "Steps use them as {{inputs.<name>[.field]}}; a string that is exactly one such "
+                "placeholder becomes the value with its type");
+            inputs["additionalProperties"] = input;
+            props["inputs"] = inputs;
+            value secrets = type_with_desc("array",
+                "Stored jobs only (POST /workflow answers 400): "
+                "server-side secrets the workflow uses (secrets.directory / secrets.env_prefix), "
+                "referred to as {{secrets.<name>}} in step params (not outputs). Read at run start "
+                "(a missing one fails the run before any step) and masked as \"***\" in what the run "
+                "stores, returns and logs");
+            secrets["items"] = type_of("string");
+            props["secrets"] = secrets;
+            value outputs = type_with_desc("object",
+                "Output names to values that may hold placeholders ({{stepN.output...}}, "
+                "{{steps.<name>.output...}} for any step, {{inputs...}}); evaluated once after every "
+                "step succeeded, whole-value placeholders keep their type. Held to the output limits");
+            outputs["additionalProperties"] = true;
+            props["outputs"] = outputs;
+            value arguments = type_with_desc("object",
+                "POST /workflow only: values for the inputs (never converted). Removed before the "
+                "definition is stored; bound, with defaults filled in, as the run's inputs");
+            arguments["additionalProperties"] = true;
+            props["arguments"] = arguments;
             s["properties"] = props;
             value req = value::array();
             req[0] = "steps";
@@ -344,11 +515,41 @@ namespace Orcha::Agent::Routes {
             props["output"] = type_of("object");
             props["error_message"] = type_of("string");
             props["command"] = type_of("string");
-            props["step"] = type_with_desc("integer", "0-based step index");
+            props["step"] = type_with_desc("integer", "0-based step index (top-level entries only)");
+            props["path"] = type_with_desc("string",
+                "Where the activity is (\"2\", \"2.then.0\", \"3.cases.1.steps.0\"); on every entry of a workflow "
+                "with blocks. Entries are depth first, a block before its contents");
+            props["kind"] = type_with_desc("string", "Block entries: if, switch, sequence, branches, foreach, while, "
+                                                     "try or fail (no output)");
+            props["iterations"] = type_with_desc("integer", "foreach / while entries: iterations started");
+            props["completed_branches"] = type_with_desc("integer", "branches entries: branches that succeeded");
+            props["caught"] = type_with_desc("boolean", "try entries: the body failed and catch handled it");
+            props["branch"] = type_with_desc("string",
+                "if/switch entries: the branch taken (then, else, a case index, default; null: an if without "
+                "else ran nothing)");
+            props["branch"].erase("type");
             props["name"] = type_with_desc("string", "Step name, if set");
             value rollback = ref("StepRollback");
             rollback["description"] = "Present when the run failed and \"rollback\" was set";
             props["rollback"] = rollback;
+            props["skipped"] = type_with_desc("boolean",
+                "Present (true) when the step never started because an earlier failure or a "
+                "cancel ended the run; error_message says which");
+            props["attempts"] = type_with_desc("integer",
+                "Present for a step with \"retry\" whose command ran: how many times it ran "
+                "(error_message then ends in \" (after N attempts)\" if all failed)");
+            value failed = type_with_desc("array",
+                "Present when a step with \"retry\" was retried: every attempt but the last, "
+                "with the wait that followed it");
+            value fa = value::object();
+            fa["type"] = "object";
+            fa["properties"] = value{{"attempt", type_of("integer")},
+                                     {"failure", value{{"type", "string"}, {"enum", value::array({"error", "timeout"})}}},
+                                     {"error", type_with_desc("string", "At most 512 bytes")},
+                                     {"duration_ms", type_of("integer")},
+                                     {"delay_ms", type_with_desc("integer", "Backoff waited before the next attempt")}};
+            failed["items"] = fa;
+            props["failed_attempts"] = failed;
             s["properties"] = props;
             return s;
         }
@@ -505,6 +706,30 @@ namespace Orcha::Agent::Routes {
             return s;
         }
 
+        static Orcha::Json schema_setup_status() {
+            using value = Orcha::Json;
+            value s = value::object();
+            s["type"] = "object";
+            value flag = type_of("boolean");
+            flag["description"] = "True until the admin account exists (no admin.password, no stored account)";
+            s["properties"] = value{{"setup_required", flag}};
+            return s;
+        }
+
+        static Orcha::Json schema_setup_request() {
+            using value = Orcha::Json;
+            value s = value::object();
+            s["type"] = "object";
+            s["required"] = value::array({"username", "password"});
+            value user = type_of("string");
+            user["description"] = "1-64 of letters, digits and . _ - @";
+            value pass = type_of("string");
+            pass["description"] = "At least 12 characters";
+            pass["format"] = "password";
+            s["properties"] = value{{"username", user}, {"password", pass}};
+            return s;
+        }
+
         static Orcha::Json schema_jobs_list() {
             using value = Orcha::Json;
             value s = value::object();
@@ -556,6 +781,21 @@ namespace Orcha::Agent::Routes {
             result["description"] = "Per-step results; null until the run finishes";
             props["result"] = result;
             props["error"] = type_of("string");
+            value run_inputs = type_with_desc("object",
+                "The arguments the run was started with, defaults filled in; null when the workflow "
+                "declares no inputs. Sensitive inputs are \"***\" (never stored). Stored encrypted");
+            run_inputs["nullable"] = true;
+            props["inputs"] = run_inputs;
+            value run_outputs = type_with_desc("object",
+                "The workflow's evaluated outputs; null unless it succeeded and declares outputs. "
+                "Stored encrypted");
+            run_outputs["nullable"] = true;
+            props["outputs"] = run_outputs;
+            value unreadable = type_with_desc("array",
+                "Present only when stored fields (\"inputs\", \"outputs\") cannot be decrypted, e.g. "
+                "after the server secret changed; they read as null");
+            unreadable["items"] = type_of("string");
+            props["unreadable_fields"] = unreadable;
             value links = value::object();
             links["type"] = "object";
             links["properties"] = value{{"self", type_of("string")}, {"cancel", type_of("string")}};
@@ -801,12 +1041,16 @@ namespace Orcha::Agent::Routes {
             paths["/commands"]    = path_commands();
             paths["/sample"]      = path_sample();
 
+            // Admin: first-run setup (no login)
+            paths["/api/setup"]                 = path_setup();
+
             // Admin: jobs
             paths["/api/jobs"]                  = path_jobs_collection();
             paths["/api/jobs/{id}"]             = path_job_item();
             paths["/api/jobs/{id}/run"]         = path_job_run();
             paths["/api/jobs/{id}/runs"]        = path_job_runs();
             paths["/api/definitions/convert"]   = path_definition_convert();
+            paths["/api/definitions/validate"]  = path_definition_validate();
 
             // Admin: runs
             paths["/api/runs"]                  = path_runs_collection();
@@ -886,7 +1130,7 @@ namespace Orcha::Agent::Routes {
             value responses = value::object();
             responses["202"] = json_response("Run accepted (queued or still running); see Location", "RunRecord");
             responses["200"] = json_response("Finished run (only with Prefer: wait)", "RunRecord");
-            responses["400"] = error_response("Invalid JSON/YAML (YAML errors include line and column) or workflow settings");
+            responses["400"] = error_response("Invalid JSON/YAML (YAML errors include line and column), workflow settings, or arguments (Invalid arguments: ...)");
             responses["401"] = error_response("Missing or wrong bearer token");
             responses["413"] = error_response("YAML body larger than 512 KB");
             responses["415"] = error_response("Not application/json or a YAML media type");
@@ -994,6 +1238,96 @@ namespace Orcha::Agent::Routes {
             return path;
         }
 
+        static Orcha::Json path_definition_validate() {
+            using value = Orcha::Json;
+            value path = value::object();
+            value op = value::object();
+            op["summary"] = "Check a workflow definition";
+            op["description"] =
+                "Runs the checks of saving a job or POST /workflow (keys, types, block structure, "
+                "expressions, placeholder scope) without saving or running anything. An invalid "
+                "definition is still a 200: valid is false and each error carries the definition "
+                "location it names (path, e.g. steps[2].then[0]) when there is one.";
+            op["tags"] = tag("Jobs");
+            op["security"] = basic_auth_security();
+            op["requestBody"] = json_or_yaml_body("WorkflowRequest");
+            value responses = value::object();
+            responses["200"] = json_response("Whether the definition is valid, and why not", "DefinitionValidation");
+            responses["400"] = error_response("Invalid YAML or JSON, or not a mapping");
+            responses["401"] = error_response("Unauthorized");
+            responses["413"] = error_response("Body larger than 512 KB");
+            responses["415"] = error_response("Not YAML or JSON");
+            op["responses"] = responses;
+            path["post"] = op;
+            return path;
+        }
+
+        static Orcha::Json schema_definition_validation() {
+            using value = Orcha::Json;
+            value s = type_of("object");
+            value props = value::object();
+            props["valid"] = type_of("boolean");
+            props["activities"] = type_with_desc("integer",
+                "Valid definitions: activities in all, blocks and their contents included (counted against workflow.max_steps)");
+            value err = type_of("object");
+            err["properties"] = value::object({
+                {"message", type_of("string")},
+                {"path", type_with_desc("string", "Where in the definition, e.g. steps[1].then[0].if")}});
+            err["required"] = value::array({"message"});
+            value errors = type_with_desc("array", "Invalid definitions: the errors found");
+            errors["items"] = err;
+            props["errors"] = errors;
+            value scopes = type_with_desc("object",
+                "What each activity may refer to (also for invalid definitions: the tree as written). "
+                "activities: {location (steps[2].then[0]): {list, index, positions ({{step1}} to {{stepN}}), "
+                "loop, loops (enclosing loop names), error (inside a catch), condition_list (a while tested "
+                "after each iteration)}}; lists: {location: {names (one per item, null if unnamed), parent "
+                "(the activity holding it), sees (a list visible whole: the try body for catch/finally)}}. "
+                "An activity sees the names before it in its list, then the sees list, then the same from "
+                "its parent, up to the top");
+            props["scopes"] = scopes;
+            value input = type_of("object");
+            input["properties"] = value::object({{"name", type_of("string")}, {"type", type_of("string")},
+                                                 {"sensitive", type_of("boolean")}});
+            value inputs = type_with_desc("array", "The declared inputs, in definition order");
+            inputs["items"] = input;
+            props["inputs"] = inputs;
+            s["properties"] = props;
+            s["required"] = value::array({"valid"});
+            return s;
+        }
+
+        static Orcha::Json path_setup() {
+            using value = Orcha::Json;
+            value path = value::object();
+            value get_op = value::object();
+            get_op["summary"] = "Whether the admin account still needs to be created";
+            get_op["tags"] = tag("Admin");
+            value get_resp = value::object();
+            get_resp["200"] = json_response("Setup state", "SetupStatus");
+            get_op["responses"] = get_resp;
+            path["get"] = get_op;
+
+            value post_op = value::object();
+            post_op["summary"] = "Create the admin account (first run only)";
+            post_op["description"] =
+                "Allowed only while no admin.password is configured and no account is stored. "
+                "No login is needed: the first request to succeed creates the admin account "
+                "(stored hashed in admin.credentials_file), and every later one gets 409. "
+                "Then use the account with HTTP Basic auth.";
+            post_op["tags"] = tag("Admin");
+            post_op["requestBody"] = json_body("SetupRequest");
+            value post_resp = value::object();
+            post_resp["201"] = simple_response("Account created; the body echoes the username");
+            post_resp["400"] = error_response("Invalid username or password, or malformed JSON");
+            post_resp["409"] = error_response("Already set up");
+            post_resp["415"] = error_response("Not JSON");
+            post_resp["500"] = error_response("The account could not be saved (see the server log)");
+            post_op["responses"] = post_resp;
+            path["post"] = post_op;
+            return path;
+        }
+
         static Orcha::Json path_jobs_collection() {
             using value = Orcha::Json;
             value path = value::object();
@@ -1081,11 +1415,22 @@ namespace Orcha::Agent::Routes {
             value op = value::object();
             op["summary"] = "Run a job now";
             op["description"] =
-                "Queues a run of the job and returns it (202 + Location); poll GET /api/runs/{id}.";
+                "Queues a run of the job and returns it (202 + Location); poll GET /api/runs/{id}. "
+                "An optional body {\"arguments\": {...}} (JSON or YAML) gives values for the job's "
+                "inputs; without one, defaults are used. Other keys are ignored.";
             op["tags"] = tag("Jobs");
             op["security"] = basic_auth_security();
+            value run_body = value::object();
+            run_body["required"] = false;
+            value run_schema = value{{"type", "object"},
+                                     {"properties", value{{"arguments", value{{"type", "object"},
+                                                                              {"additionalProperties", true}}}}}};
+            run_body["content"] = value{{"application/json", value{{"schema", run_schema}}},
+                                        {"application/yaml", value{{"schema", run_schema}}}};
+            op["requestBody"] = run_body;
             value responses = value::object();
             responses["202"] = json_response("Queued run", "RunRecord");
+            responses["400"] = error_response("Invalid body or arguments (Invalid arguments: ...)");
             responses["404"] = error_response("Not found");
             responses["429"] = error_response("Run queue full; retry after Retry-After seconds");
             op["responses"] = responses;

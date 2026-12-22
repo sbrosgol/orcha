@@ -50,10 +50,24 @@ public:
 
             // The step's deadline and cancellation bound the whole request;
             // timeout_ms bounds each network operation.
-            req.stop = control.stop_token();
+            // Whether a failure came from the stop is decided below, not by
+            // taking the token: a real error beside a stop stays this step's.
+            req.stop = control.unobserved_stop_token();
             req.deadline = control.deadline();
+            req.max_body_bytes = control.output_cap(req.max_body_bytes);
+            const bool capped_by_step = control.max_output_bytes() > 0 &&
+                                        req.max_body_bytes == control.max_output_bytes();
 
-            const Orcha::Http::Response response = Orcha::Http::perform(req);
+            Orcha::Http::Response response;
+            try {
+                response = Orcha::Http::perform(req);
+            } catch (const Orcha::Http::BodyTooLarge& ex) {
+                Orcha::Json err{{"success", false}, {"error", ex.what()}, {"retryable", false}};
+                // Over the step's output limit: a Limit failure, as if the
+                // body had been returned (not a breaker failure, not retried).
+                if (capped_by_step) err["output_limit_exceeded"] = true;
+                return err;
+            }
 
             Orcha::Json result = Orcha::Json::object();
             result["success"]     = response.status >= 200 && response.status < 300;
@@ -66,6 +80,9 @@ public:
             }
             result["headers"] = headers_out;
             return result;
+        } catch (const Orcha::Http::Cancelled& ex) {
+            control.note_stop_observed();   // it stopped because of the stop: a cancel
+            return Orcha::Json{{"success", false}, {"error", ex.what()}};
         } catch (const std::exception& ex) {
             Orcha::Json err = Orcha::Json::object();
             err["success"] = false;

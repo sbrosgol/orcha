@@ -305,7 +305,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .alert a { color:inherit; font-weight:600; }
     .alert.mid { align-items:center; margin-bottom:0; } .alert.mid > span { flex:1; } .alert.mid svg { margin-top:0; }
     .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
-    .chips .tag, .step-card .shd .tag { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+    .chips .tag { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
     .tag svg.i { width:12px; height:12px; flex:none; }
 
     /* ---------- Toolbar ---------- */
@@ -365,7 +365,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     /* Step output cards */
     .outcard { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; overflow:hidden; background:var(--panel); }
     .outcard summary { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:9px 12px; background:var(--panel-2); cursor:pointer; list-style:none; font-size:13px; }
-    .outcard summary strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .outcard summary strong { min-width:0; overflow-wrap:anywhere; }
     .outcard summary .sbadges { display:inline-flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
     .outcard summary::-webkit-details-marker { display:none; }
     .outcard summary .chev { color:var(--faint); transition:transform .15s; }
@@ -382,13 +382,18 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .outcard pre { margin:0; padding:12px 14px; max-height:320px; overflow:auto; font:12px/1.55 var(--mono); white-space:pre-wrap; word-break:break-word; }
     .outcard .err { color:var(--err); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line);
                     background:color-mix(in srgb,var(--err) 6%,transparent); }
+    .outcard .note { color:var(--muted); padding:10px 14px; font-size:13px; border-bottom:1px solid var(--line); }
+    .outcard .note ul.attempts { margin:4px 0 0; padding-left:18px; overflow-wrap:anywhere; }
     .outcard.flash { box-shadow:0 0 0 2px var(--accent); transition:box-shadow .2s; }
     .runhd { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px; color:var(--muted); margin-bottom:12px; }
 
     /* ---------- Login ---------- */
     #login { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; padding:20px;
              background:radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb,var(--accent) 12%,transparent), transparent), var(--bg); }
-    .login-card { width:380px; max-width:100%; padding:32px; }
+    /* Scrolls when the card is taller than the window (setup form + an error,
+       a phone in landscape); auto margins centre it without clipping its top. */
+    #login { overflow-y:auto; }
+    .login-card { width:380px; max-width:100%; padding:32px; margin:auto; }
     .login-card .logo { width:40px; height:40px; border-radius:10px; margin-bottom:20px; }
     .login-card .logo svg { width:20px; height:20px; }
     .login-card h1 { margin:0; font-size:20px; font-weight:650; letter-spacing:-.015em; }
@@ -398,6 +403,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .pw button { position:absolute; right:4px; top:50%; transform:translateY(-50%); }
     .login-foot { display:flex; align-items:center; justify-content:space-between; margin-top:24px; padding-top:18px; border-top:1px solid var(--line); font-size:12px; color:var(--faint); }
     .login-foot .theme-switch { width:110px; }
+    /* First-run setup shares the login card; the form shown follows GET /api/setup. */
+    #login[data-mode="checking"] form { visibility:hidden; }
+    #login[data-mode="setup"] #loginForm, #login:not([data-mode="setup"]) #setupForm { display:none; }
+    .login-card .alert { margin-bottom:16px; }
     body:not(.authed) .shell { display:none; }
     body.authed #login { display:none; }
     body.booting #login, body.booting .shell { visibility:hidden; }
@@ -465,6 +474,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .hash { font:12px/1.5 var(--mono); word-break:break-all; color:var(--fg-2); }
 
     #toasts { position:fixed; right:20px; bottom:20px; z-index:90; display:flex; flex-direction:column; gap:8px; width:360px; max-width:calc(100vw - 40px); }
+    @media (max-width:820px){ body:has(#runArgs.show, #confirm.show, #modal.show, #upload.show) #toasts { bottom:auto; top:12px; } }
     .toast { --c:var(--info); display:flex; align-items:flex-start; gap:10px; padding:12px 12px 12px 14px; border-radius:10px; background:var(--panel);
              border:1px solid var(--line); box-shadow:var(--shadow-lg); font-size:13px; animation:pop .18s ease-out; border-left:3px solid var(--c); }
     .toast.ok { --c:var(--ok); } .toast.err { --c:var(--err); }
@@ -484,27 +494,20 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .tabs .sp { flex:1; }
     .tabs > .btn { align-self:center; margin-bottom:3px; }
     .field .hint.ok { color:var(--ok); }
+    #raFields textarea.input { min-height:90px; }
+    .req { color:var(--err); margin-left:2px; }
+    .runio { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; margin-bottom:10px; align-items:start; }
+    .runio .outcard { margin-bottom:0; }
+    .runio pre { margin:0; max-height:260px; overflow:auto; }
     #jYaml { white-space:pre; overflow-x:auto; }
     .def-field { position:relative; }
     .def-field .drop-hint { display:none; position:absolute; inset:0; z-index:2; align-items:flex-start; justify-content:center; gap:8px;
                             padding:72px 16px 16px; text-align:center; border:2px dashed var(--accent); border-radius:var(--radius);
                             background:color-mix(in srgb,var(--panel) 90%,var(--accent)); color:var(--accent); font-weight:600; font-size:13px; }
     .def-field.dropping .drop-hint { display:flex; }
-    .step-card { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; background:var(--panel); }
-    .step-card .shd { display:flex; align-items:center; gap:8px; padding:8px 10px 8px 12px; border-bottom:1px solid var(--line); background:var(--panel-2); border-radius:8px 8px 0 0; }
-    .step-card .shd .n { width:22px; height:22px; border-radius:6px; background:var(--accent-soft); color:var(--accent);
                          font:600 11.5px var(--mono); display:flex; align-items:center; justify-content:center; }
-    .step-card .shd .cmd { font-weight:600; font-family:var(--mono); font-size:12.5px; }
-    .step-card .shd .sp { flex:1; }
-    .step-card .sbd { padding:12px; }
-    .step-card .param { display:grid; grid-template-columns:140px minmax(0,1fr); gap:10px; align-items:start; margin-bottom:8px; }
-    .step-card .param:last-child { margin-bottom:0; }
-    .step-card .param .pname { font-size:12.5px; color:var(--fg-2); padding-top:7px; font-family:var(--mono); }
-    .step-card .param .pname .req { color:var(--err); margin-left:2px; }
-    .step-card .param .pname .opt { color:var(--faint); font-family:var(--font); font-size:11.5px; }
-    .step-card .param .pdesc { font-size:11.5px; color:var(--muted); margin-top:4px; }
-    .step-card .param input[type=checkbox] { margin-top:9px; }
-    .step-card textarea.input { min-height:90px; }
+    .outcard.nested { margin-left:calc(var(--depth, 1) * 18px); }
+    @media (max-width:600px){ .outcard.nested { margin-left:calc(min(var(--depth, 1), 4) * 12px); } }
     .kv-rows { display:flex; flex-direction:column; gap:6px; }
     .kv-row { display:flex; gap:6px; }
     .kv-row .input { flex:1; min-width:0; }
@@ -536,8 +539,6 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       .topbar { padding:10px 16px; } .content { padding:20px 16px 40px; }
       .updated, .crumbs > .root, .crumbs > .root + svg, .flow-hint { display:none; }
       .row2, .cron-row { grid-template-columns:1fr; }
-      .step-card .param { grid-template-columns:1fr; gap:4px; }
-      .step-card .param .pname { padding-top:0; }
       .g-kpi { grid-template-columns:minmax(0,1fr); }
       .tbl .hide-sm { display:none; }
       .tbl .sr-sm, .tabs .sr-sm, .dialog .ft .sr-sm { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
@@ -560,6 +561,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></symbol>
       <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
@@ -586,7 +588,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
   </svg>
 
   <!-- ===================== Login ===================== -->
-  <div id="login">
+  <div id="login" data-mode="checking">
     <form class="card login-card" id="loginForm" autocomplete="on" novalidate>
       <div class="logo"><svg><use href="#i-logo"/></svg></div>
       <h1>Sign in to Orcha</h1>
@@ -596,8 +598,28 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         <input class="input" id="user" type="text" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required /></div>
       <div class="field"><label for="pass">Password</label>
         <div class="pw"><input class="input" id="pass" type="password" name="current-password" autocomplete="current-password" required />
-          <button type="button" class="btn ghost sm icon" id="pwToggle" aria-label="Show password" title="Show password"><svg class="i"><use href="#i-eye"/></svg></button></div></div>
+          <button type="button" class="btn ghost sm icon" id="pwToggle" aria-label="Show password" aria-pressed="false" title="Show password"><svg class="i"><use href="#i-eye"/></svg></button></div></div>
       <button class="btn primary" type="submit" id="signin"><svg class="i spin"><use href="#i-loader"/></svg><span>Sign in</span></button>
+      <div class="login-foot"><span>Orcha workflow agent</span>
+        <div class="theme-switch" role="radiogroup" aria-label="Theme"></div></div>
+    </form>
+    <form class="card login-card" id="setupForm" autocomplete="on" novalidate aria-labelledby="setupTitle">
+      <div class="logo"><svg><use href="#i-logo"/></svg></div>
+      <h1 id="setupTitle">Create the admin account</h1>
+      <p class="sub">This Orcha server has no administrator yet. The account you create here becomes its admin.</p>
+      <div class="alert info" id="setupNote"><svg class="i"><use href="#i-info"/></svg><span>Until this is done, anyone who can open this page can create the account.</span></div>
+      <div id="setupErr" class="alert err" role="alert" style="display:none"><svg class="i"><use href="#i-alert"/></svg><span></span></div>
+      <div class="field"><label for="suUser">Username</label>
+        <input class="input" id="suUser" type="text" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" value="admin" maxlength="64" required aria-describedby="suUserHint" />
+        <div class="hint" id="suUserHint">Letters, digits and . _ - @</div></div>
+      <div class="field"><label for="suPass">Password</label>
+        <div class="pw"><input class="input" id="suPass" type="password" name="new-password" autocomplete="new-password" minlength="12" required aria-describedby="suPassHint" />
+          <button type="button" class="btn ghost sm icon" id="suPwToggle" aria-label="Show passwords" aria-pressed="false" title="Show passwords"><svg class="i"><use href="#i-eye"/></svg></button></div>
+        <div class="hint" id="suPassHint">At least 12 characters.</div></div>
+      <div class="field"><label for="suPass2">Confirm password</label>
+        <input class="input" id="suPass2" type="password" name="confirm-password" autocomplete="new-password" required aria-describedby="suPass2Hint" />
+        <div class="hint" id="suPass2Hint">Type the same password again.</div></div>
+      <button class="btn primary" type="submit" id="setupBtn"><svg class="i spin"><use href="#i-loader"/></svg><span>Create admin account</span></button>
       <div class="login-foot"><span>Orcha workflow agent</span>
         <div class="theme-switch" role="radiogroup" aria-label="Theme"></div></div>
     </form>
@@ -771,12 +793,14 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           </div>
           <div id="defWarn" class="alert" style="display:none"><svg class="i"><use href="#i-warn"/></svg><span></span></div>
           <div id="defVisual" role="tabpanel" aria-labelledby="tabVisual">
+            <div id="defIo"></div>
+            <div id="dzStatus" role="status" aria-live="polite"></div>
             <div id="defSteps"></div>
             <div class="builder-add">
-              <select class="input" id="addStepCmd" aria-label="Command for new step"><option value="">Select a command…</option></select>
+              <select class="input" id="addStepCmd" aria-label="Command for a new step at the end"><option value="">Select a command…</option></select>
               <button type="button" class="btn" id="addStepBtn"><svg class="i"><use href="#i-plus"/></svg>Add step</button>
             </div>
-            <div class="hint">Reference earlier outputs with <code>{{steps.NAME.output.field}}</code> or <code>{{stepN.output}}</code>.</div>
+            <div class="hint">Reference earlier outputs with <code>{{steps.NAME.output.field}}</code> or <code>{{stepN.output}}</code>; a field shows what it can refer to while you type. Each change is checked on the server.</div>
           </div>
           <div id="defJson" role="tabpanel" aria-labelledby="tabJson" style="display:none">
             <textarea class="input" id="jDef" spellcheck="false" aria-label="Workflow definition JSON"></textarea>
@@ -814,6 +838,21 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- ===================== Run arguments ===================== -->
+  <div class="overlay" id="runArgs" role="dialog" aria-modal="true" aria-labelledby="raTitle">
+    <form class="dialog sm" id="raForm" novalidate>
+      <div class="hd"><h2 id="raTitle">Run with arguments</h2><span class="sp"></span>
+        <button type="button" class="btn ghost sm icon" data-close aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="bd">
+        <div id="raErr" class="alert err" role="alert" tabindex="-1" style="display:none"><svg class="i"><use href="#i-alert"/></svg><span></span></div>
+        <p class="muted" id="raIntro" style="margin-top:0">Values are stored encrypted with the run and shown in its history to admins.</p>
+        <div id="raFields"></div>
+      </div>
+      <div class="ft"><span class="sp"></span><button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="raOk"><svg class="i ico"><use href="#i-play"/></svg><svg class="i spin"><use href="#i-loader"/></svg>Run now</button></div>
+    </form>
+  </div>
+
   <!-- ===================== Plugin drawer ===================== -->
   <div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drTitle">
     <div class="scrim" data-close></div>
@@ -826,6 +865,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
 
   <div id="toasts" aria-live="polite" aria-atomic="false"></div>
 
+  <script src="/admin/designer.js"></script>
   <script>
   (function(){
     'use strict';
@@ -920,8 +960,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const back = el._returnFocus || lastFocus; el._returnFocus = null;
       if(back && back.isConnected && back.focus) back.focus();
       else if(el.id==='upload') $('uploadPluginBtn').focus();
+      else if(el.id==='runArgs' && $('runJob')) $('runJob').focus();   // the header re-rendered meanwhile
     }
-    function topOverlay(){ return ['confirm','upload','modal','drawer'].map($).find(e=>e.classList.contains('show')); }
+    function topOverlay(){ return ['confirm','runArgs','upload','modal','drawer'].map($).find(e=>e.classList.contains('show')); }
     // Trap Tab inside the top-most overlay; Esc closes it.
     document.addEventListener('keydown', e => {
       const ov=topOverlay();
@@ -966,7 +1007,13 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       opts=opts||{}; const headers=Object.assign({}, opts.headers||{});
       const auth=getAuth(); if(auth) headers['Authorization']=auth;
       if(opts.json!==undefined){ headers['Content-Type']='application/json'; opts.body=JSON.stringify(opts.json); }
-      const res=await fetch(path, Object.assign({}, opts, {headers}));
+      let res=await fetch(path, Object.assign({}, opts, {headers}));
+      if(res.status===429 && !opts.retried){
+        // Busy checking another login: retry once after Retry-After (capped).
+        const wait=Math.min(5, parseInt(res.headers.get('Retry-After')||'1',10)||1);
+        await new Promise(r=>setTimeout(r, wait*1000));
+        return api(path, Object.assign({}, opts, {retried:true}));
+      }
       if(res.status===401){ signOut('Your session has expired. Please sign in again.'); throw new Error('Unauthorized'); }
       let body=null; try{ body=await res.json(); }catch(e){}
       if(!res.ok){
@@ -979,10 +1026,35 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     }
     function loginError(msg){
       const el=$('loginErr'); el.style.display=msg?'flex':'none'; el.querySelector('span').textContent=msg||'';
+      if(msg) el.scrollIntoView({block:'nearest'});
     }
-    function showLogin(msg){
-      document.body.classList.remove('authed'); loginError(msg);
-      $('pass').value=''; setTimeout(()=>($('user').value?$('pass'):$('user')).focus(),0);
+    // Shows the message (scrolled into view on short windows) and marks the
+    // field it is about with aria-invalid.
+    function setupError(msg, fieldId){
+      const el=$('setupErr'); el.style.display=msg?'flex':'none'; el.querySelector('span').textContent=msg||'';
+      for(const id of ['suUser','suPass','suPass2']) $(id).removeAttribute('aria-invalid');
+      if(fieldId) $(fieldId).setAttribute('aria-invalid','true');
+      if(msg) el.scrollIntoView({block:'nearest'});
+    }
+    // Sign-in, or first-run setup when the server has no admin account yet.
+    // GET /api/setup needs no login; a server without it (admin off, older
+    // version) answers 404 and gets the sign-in form.
+    let authViewSeq=0;
+    async function showLogin(msg){
+      document.body.classList.remove('authed'); loginError(msg); setupError('');
+      $('pass').value=''; $('suPass').value=''; $('suPass2').value='';
+      const seq=++authViewSeq, view=$('login');
+      if(view.dataset.mode!=='setup') view.dataset.mode='checking';
+      let setup=false;
+      try {
+        const r=await fetch('/api/setup', {signal:AbortSignal.timeout(5000)});
+        if(r.ok){ const b=await r.json(); setup=!!(b&&b.setup_required); }
+      }
+      catch(e){ /* unreachable: the sign-in form reports it on submit */ }
+      if(seq!==authViewSeq || document.body.classList.contains('authed')) return;
+      view.dataset.mode=setup?'setup':'login';
+      if(setup){ loginError(''); setTimeout(()=>($('suUser').value?$('suPass'):$('suUser')).focus(),0); }
+      else setTimeout(()=>($('user').value?$('pass'):$('user')).focus(),0);
     }
     function signOut(msg){
       store.del(sessionStorage,AUTH_KEY); stopPolling();
@@ -993,6 +1065,8 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const u=store.get(sessionStorage,USER_KEY)||'admin';
       $('who').textContent=u; $('avatar').textContent=u.slice(0,1);
       document.body.classList.add('authed');
+      // Next sign-out starts from "checking", never a stale setup form.
+      $('login').dataset.mode='checking';
       route(); refreshAll(); startPolling();
     }
     $('loginForm').addEventListener('submit', async e => {
@@ -1003,15 +1077,56 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       try {
         const token='Basic '+b64(user+':'+pass);
         const res=await fetch('/api/plugins',{headers:{Authorization:token}});
-        if(res.status===401){ loginError('Invalid username or password.'); $('pass').select(); return; }
+        if(res.status===401){
+          // The server may need setup (e.g. it was unreachable when the page loaded).
+          let body=null; try{ body=await res.json(); }catch(_){}
+          if(body && body.setup_required){ await showLogin(''); return; }
+          loginError('Invalid username or password.'); $('pass').select(); return;
+        }
+        if(res.status===429){ loginError('The server is busy checking another sign-in. Try again in a moment.'); return; }
         if(!res.ok){ loginError('Server error (HTTP '+res.status+'). Check the agent logs.'); return; }
         store.set(sessionStorage,AUTH_KEY,token); store.set(sessionStorage,USER_KEY,user); enterApp();
       } catch(err){ loginError('Could not reach the Orcha agent. Is it running?'); }
       finally { busy(btn,false); }
     });
+    $('setupForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const user=$('suUser').value.trim(), pass=$('suPass').value, again=$('suPass2').value, btn=$('setupBtn');
+      if(!user){ setupError('Choose a username.','suUser'); $('suUser').focus(); return; }
+      if(!/^[A-Za-z0-9._@-]{1,64}$/.test(user)){ setupError('The username may contain only letters, digits and . _ - @','suUser'); $('suUser').focus(); return; }
+      if(pass.length<12){ setupError('The password must be at least 12 characters.','suPass'); $('suPass').focus(); return; }
+      if(pass!==again){ setupError('The passwords don\u2019t match.','suPass2'); $('suPass2').select(); return; }
+      busy(btn,true); setupError('');
+      try {
+        const res=await fetch('/api/setup',{method:'POST', headers:{'Content-Type':'application/json'},
+                                             body:JSON.stringify({username:user, password:pass})});
+        let body=null; try{ body=await res.json(); }catch(_){}
+        if(res.status===409){
+          // Someone else finished setup first (or it was configured meanwhile).
+          $('user').value=''; await showLogin('The admin account already exists. Sign in with it.'); return;
+        }
+        if(res.status===429){ setupError('Setup is already being saved. Try again in a moment.'); return; }
+        if(!res.ok){ setupError((body&&body.error)||('Server error (HTTP '+res.status+'). Check the agent logs.')); return; }
+        store.set(sessionStorage,AUTH_KEY,'Basic '+b64(user+':'+pass)); store.set(sessionStorage,USER_KEY,user);
+        $('suPass').value=''; $('suPass2').value='';
+        enterApp(); toast('Admin account created. You are signed in as '+user+'.','ok');
+      } catch(err){ setupError('Could not reach the Orcha agent. Is it running?'); }
+      finally { busy(btn,false); }
+    });
+    // Remember which password field was in use, to give it focus back.
+    let suLastPass='suPass';
+    for(const id of ['suPass','suPass2']) $(id).addEventListener('focus', ()=>{ suLastPass=id; });
+    $('suPwToggle').addEventListener('click', () => {
+      const show=$('suPass').type==='password';
+      for(const id of ['suPass','suPass2']) $(id).type=show?'text':'password';
+      $('suPwToggle').setAttribute('aria-label', show?'Hide passwords':'Show passwords');
+      $('suPwToggle').setAttribute('aria-pressed', String(show));
+      $('suPwToggle').title=show?'Hide passwords':'Show passwords'; $(suLastPass).focus();
+    });
     $('pwToggle').addEventListener('click', () => {
       const p=$('pass'), show=p.type==='password'; p.type=show?'text':'password';
-      $('pwToggle').setAttribute('aria-label', show?'Hide password':'Show password'); p.focus();
+      $('pwToggle').setAttribute('aria-label', show?'Hide password':'Show password');
+      $('pwToggle').setAttribute('aria-pressed', String(show)); p.focus();
     });
     $('logout').addEventListener('click', () => { signOut(''); toast('Signed out','ok'); });
 
@@ -1338,9 +1453,12 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     // What installing it does, relative to the installed version.
     const upChange = s => (({
       new:'New plugin', upgrade:`Upgrade from ${s.replaces_version}`, downgrade:`Downgrade from ${s.replaces_version}`,
-      reinstall:`Reinstall of ${s.replaces_version}`, replace:`Replaces ${s.replaces_version||'the installed version'}`
+      reinstall:`Reinstall of ${s.replaces_version}`, replace:`Replaces ${s.replaces_version||'the installed version'}`,
+      unversioned:`Replaces ${s.replaces_version} with an unversioned build`
     })[s.change] || 'New plugin') + (s.replaces_bundled && s.change!=='new' ? ' (bundled)' : '');
-    const upAction = s => ({ upgrade:'Upgrade to '+upVersion(s), downgrade:'Downgrade to '+upVersion(s), reinstall:'Reinstall', replace:'Replace' })[s.change] || 'Install';
+    const upAction = s => ({ upgrade:'Upgrade to '+upVersion(s), downgrade:'Downgrade to '+upVersion(s), reinstall:'Reinstall', replace:'Replace', unversioned:'Replace' })[s.change] || 'Install';
+    // Changes the server installs only when confirmed ({allow_downgrade:true}).
+    const upNeedsConfirm = s => s.change==='downgrade' || s.change==='unversioned';
 
     function renderStagedUploads(focusAfter){
       const host=$('stagedUploads'), list=(state.uploads&&state.uploads.uploads)||[];
@@ -1402,13 +1520,15 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
             <div class="k">Manifest</div><div class="v">${s.has_manifest?`${esc(String(s.parameters))} parameter${s.parameters===1?'':'s'} declared`:'None: the job editor will show raw JSON parameters'}</div>
             <div class="k">Uploaded</div><div class="v">${esc(s.uploaded_by)} · ${timeCell(s.uploaded_at)}</div>
           </div>
-          ${s.change==='downgrade'?`<div class="alert">${icon('warn')}<span>${esc(upVersion(s))} is older than the installed ${esc(s.replaces_version)}.</span></div>
-          <label class="confirm-row"><input type="checkbox" id="upConfirm" /> Install ${esc(upVersion(s))} even though ${esc(s.replaces_version)} is installed</label>`:''}
+          ${upNeedsConfirm(s)?`<div class="alert">${icon('warn')}<span>${s.change==='downgrade'
+              ? `${esc(upVersion(s))} is older than the installed ${esc(s.replaces_version)}.`
+              : `This build has no version, so it can’t be checked against the installed ${esc(s.replaces_version)}: it may be older.`}</span></div>
+          <label class="confirm-row"><input type="checkbox" id="upConfirm" /> Install ${s.change==='downgrade'?esc(upVersion(s)):'this unversioned build'} even though ${esc(s.replaces_version)} is installed</label>`:''}
           ${s.replaces_bundled&&replacing?`<div class="alert info">${icon('info')}<span>This overrides the bundled ${esc(s.replaces_version)}. The bundled files are not changed.</span></div>`:''}
           <div class="alert flush">${icon('warn')}<span>Installing loads this library into the Orcha server: its code runs with the server’s permissions. Install only plugins you trust.${replacing?` If ${esc(upVersion(s))} fails to load, ${esc(s.replaces_version)} is restored.`:''}</span></div>`;
         ft.innerHTML = `<button class="btn danger" id="upDiscard" aria-label="Discard upload">${icon('trash','ico')}${icon('loader','spin')}<span class="sr-sm">Discard</span></button><span class="sp"></span>
           <button class="btn" data-close>Keep for later</button>
-          <button class="btn primary" id="upInstall" ${s.change==='downgrade'?'disabled':''}>${icon('loader','spin')}<span>${esc(upAction(s))}${s.install_crashed_at?' anyway':''}</span></button>`;
+          <button class="btn primary" id="upInstall" ${upNeedsConfirm(s)?'disabled':''}>${icon('loader','spin')}<span>${esc(upAction(s))}${s.install_crashed_at?' anyway':''}</span></button>`;
       } else if(up.statusErr){
         $('upTitle').textContent='Upload plugin';
         body.innerHTML = `<div class="alert err flush" role="alert">${icon('alert')}<span>Could not check whether this server accepts plugin uploads: ${esc(up.statusErr)}</span></div>`;
@@ -1496,7 +1616,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       } catch(e){
         if(isAuthErr(e)) return;
         await Promise.allSettled([loadPluginsData(), loadUploadsData()]); renderPlugins(); renderStagedUploads();
-        // It became a downgrade since it was staged: show it as one (with the checkbox).
+        // It needs confirmation since it was staged (now a downgrade): show the checkbox.
         if(e.body && e.body.requires==='allow_downgrade' && $('upload').classList.contains('show')){
           const fresh=((state.uploads&&state.uploads.uploads)||[]).find(x=>x.id===s.id);
           if(fresh) up.staged=fresh;
@@ -1753,7 +1873,19 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       } catch(e){ if(!isAuthErr(e)) toast('Update failed: '+e.message,'err'); }
     }
 
-    function fmtOutput(o){ if(o===undefined) return ''; try { return JSON.stringify(o, null, 2); } catch(e){ return String(o); } }
+    // A step result's outcome: 'ok', 'failed' (its own error), 'cancelled'
+    // (stopped while running: by the user or because another step failed) or
+    // 'skipped' (never started; runs stored before the marker existed show
+    // that as an anonymous empty entry). Used by the step list and the flow.
+    function stepOutcome(s){
+      if(!s) return null;
+      if(s.success) return 'ok';
+      if(s.skipped===true || (!s.error_message && !s.command && (s.output===null || s.output===undefined))) return 'skipped';
+      if(/^Cancelled\b/.test(s.error_message||'')) return 'cancelled';
+      return 'failed';
+    }
+
+    function fmtOutput(o){ if(o===undefined || o===null) return ''; try { return JSON.stringify(o, null, 2); } catch(e){ return String(o); } }
 
     // [badge class, badge text, summary text]
     const ROLLBACK_STATUS = {
@@ -1780,6 +1912,28 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     }
     const failedRollbacks = (steps) => steps.filter(s=>s.rollback && s.rollback.status==='failed').length;
 
+    // "2.cases.1.steps.0" -> "3 › case 2 › 1": 1-based like the step numbers.
+    function displayPath(path){
+      const seg=path.split('.'), out=[String(Number(seg[0])+1)];
+      for(let k=1;k<seg.length;k++){
+        const t=seg[k];
+        if(t==='cases'){ out.push('case '+(Number(seg[k+1])+1)); k+=2; continue; }   // skip index and "steps"
+        if(t==='branches'){ out.push('branch '+(Number(seg[k+1])+1)); k+=1; if(seg[k+1]==='steps') k+=1; continue; }
+        const it=/^steps@(\d+)$/.exec(t);
+        if(it){ out.push('iteration '+(Number(it[1])+1)); continue; }   // a loop body, iteration k
+        if(/^\d+$/.test(t)) out.push(String(Number(t)+1)); else out.push(t);
+      }
+      return out.join(' › ');
+    }
+    // How deep an activity is: the lists on its path ("2.branches.1.steps.0" is one).
+    function pathDepth(path){
+      const t=path.split('.'); let d=0;
+      for(let j=1;j<t.length;j++){
+        if(/^(then|else|sequence|default|try|catch|finally|branches)$/.test(t[j])) d++;
+        else if(/^steps(@\d+)?$/.test(t[j]) && t[j-2]!=='branches') d++;
+      }
+      return d;
+    }
     function renderRunOutput(run){
       const el=$('runOutput'); if(!el) return;
       el.dataset.run = run ? run.id : ''; el.dataset.status = run ? run.status : '';
@@ -1800,51 +1954,209 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       const errCls = run.status==='failed' ? 'err' : (run.status==='cancelled' || run.status==='skipped') ? 'info' : '';
       const errIcon = run.status==='failed' ? 'alert' : 'info';
       const runErr = run.error ? `<div class="alert ${errCls}">${icon(errIcon)}<span>${esc(run.error)}</span></div>` : '';
+      // Inputs may hold secrets: collapsed until opened.
+      const ioCard = (label, v) => `<details class="outcard"${label==='Inputs'?'':' open'}><summary>${icon('chev','chev')}<strong>${label}</strong>${label==='Inputs'&&v&&typeof v==='object'?`<span class="muted">${Object.keys(v).length} value${Object.keys(v).length===1?'':'s'}</span>`:''}</summary>`+
+        `<pre${v==null?' class="faint"':''}>${esc(v==null?(label==='Outputs'?'(no outputs)':'(none)'):JSON.stringify(v,null,2))}</pre></details>`;
+      // Shown when the run has inputs or outputs (from the stored run, not the job).
+      // Stored values the server cannot decrypt (its key changed) read as null: say so.
+      const unread = Array.isArray(run.unreadable_fields) ? run.unreadable_fields.filter(f=>f==='inputs'||f==='outputs') : [];
+      const unreadNote = unread.length ? `<div class="alert info">${icon('info')}<span>This run's ${unread.join(' and ')} can't be decrypted: the server's secret key changed since the run. Restore the original key file to see them.</span></div>` : '';
+      const io = unreadNote + ((run.inputs!=null || run.outputs!=null)
+        ? `<div class="runio">${run.inputs!=null?ioCard('Inputs',run.inputs):''}${ioCard('Outputs',run.outputs)}</div>` : '');
       if(!steps.length){
-        el.innerHTML=head+(runErr||'<div class="muted">No step output recorded for this run.</div>');
+        el.innerHTML=head+(runErr||'<div class="muted">No step output recorded for this run.</div>')+io;
         return;
       }
       const rbFailed=failedRollbacks(steps);
       const rbAlert = rbFailed ? `<div class="alert err">${icon('undo')}<span>Rollback failed for ${rbFailed} step${rbFailed===1?'':'s'}. The changes they made may still be in place; check them before re-running.</span></div>` : '';
       const defSteps=(state.currentJob && state.currentJob.definition && state.currentJob.definition.steps) || [];
-      el.innerHTML=head+runErr+rbAlert+steps.map((s,i)=>{
+      // With blocks every entry has a path ("2.then.0"): top-level entries keep
+      // their step number (and the flow chart's card ids), nested ones indent.
+      const withPaths = steps.some(x=>x && typeof x.path==='string');
+      // Paths of try blocks whose catch handled the failure ("2" → "2.try.").
+      const caughtTry = withPaths ? steps.filter(x=>x && x.caught===true && typeof x.path==='string').map(x=>x.path+'.try.') : [];
+      const handled = s => typeof s.path==='string' && caughtTry.some(pre=>s.path.startsWith(pre));
+      el.innerHTML=head+runErr+rbAlert+io+steps.map((s,idx)=>{
+        const path = withPaths && typeof s.path==='string' ? s.path : null;
+        const nested = path!==null && path.includes('.');
+        const i = path===null ? idx : (Number.isInteger(s.step) ? s.step : idx);
+        const depth = nested ? pathDepth(path) : 0;
+        const cardId = nested ? 'out-path-'+path : 'out-step-'+i;
+        const idxLabel = nested ? displayPath(path) : String(i+1);
+        const idxTitle = nested ? ` title="Activity ${esc(path)} (as in server messages)"` : '';
+        const nestCls = nested ? ` nested" style="--depth:${depth}` : '';
         const rb=rollbackInfo(s.rollback);
-        // A step that never started (the run stopped earlier) has no command, error or output.
-        const notRun = !s.success && !s.error_message && !s.command && (s.output===null || s.output===undefined);
-        if(notRun){
-          const d=defSteps[i]||{};
-          return `<details class="outcard" id="out-step-${i}"><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
-            <strong>${esc(d.name||d.command||'step')}</strong>${d.name?`<span class="mono muted">${esc(d.command||'')}</span>`:''}
-            <span class="sbadges"><span class="badge skipped">not run</span></span></summary><div class="muted">This step did not start: the run ended before it.</div></details>`;
+        // A step that never started is marked "skipped" with the reason; runs
+        // recorded before that marker existed show it as an empty entry.
+        const outcome = stepOutcome(s);
+        if(outcome==='skipped'){
+          const d=(nested ? null : defSteps[i]) || {};
+          const nm=s.name||d.name, cmd=s.command||d.command||s.kind;
+          const why=s.error_message || 'This step did not start: the run ended before it.';
+          return `<details class="outcard${nestCls}" id="${esc(cardId)}"><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
+            <strong title="${esc(nm||cmd||'step')}">${esc(nm||cmd||'step')}</strong>${nm?`<span class="mono muted">${esc(cmd||'')}</span>`:''}
+            <span class="sbadges"><span class="badge skipped">not run</span></span></summary><div class="note">${esc(why)}</div></details>`;
         }
-        const ok=!!s.success, open = !ok || steps.length<=3 || (rb && s.rollback.status==='failed');
+        // Cancelled (by the user, or because another step failed) is an outcome, not the step's own error.
+        const cancelled = outcome==='cancelled';
+        const wasCaught = !s.success && handled(s);   // failed inside a try whose catch handled it
+        const ok=!!s.success, open = (!cancelled && !wasCaught && (!ok || steps.length<=3)) || (rb && s.rollback.status==='failed');
+        // A block (not fail): its outcome and the branch it took; its output
+        // is that of its last activity, shown on that entry.
+        if(s.kind && s.kind!=='fail'){
+          const br = s.branch===undefined ? '' : s.branch===null ? 'nothing ran' : typeof s.branch==='number' ? 'case '+(s.branch+1) : String(s.branch);
+          const counts = (Number.isInteger(s.iterations)?`<span class="badge plain" title="Iterations started">${esc(plural(s.iterations,'iteration'))}</span>`:'')
+                       + (Number.isInteger(s.completed_branches)?`<span class="badge plain" title="Branches that succeeded">${esc(plural(s.completed_branches,'branch','branches'))} done</span>`:'');
+          const bbody = (!ok && s.error_message) ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '';
+          return `<details class="outcard${nestCls}" id="${esc(cardId)}"${!ok&&!cancelled?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
+            <strong title="${esc(s.name||s.kind)}">${esc(s.name||s.kind)}</strong>${s.name?`<span class="mono muted">${esc(s.kind)}</span>`:''}
+            <span class="sbadges">${counts}${s.caught===true?'<span class="badge plain" title="The try body failed and catch handled it">caught</span>':''}${br?`<span class="badge plain" title="Branch taken">${esc(br)}</span>`:''}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${bbody||'<div class="note">A block: its output is its last activity\'s.</div>'}</details>`;
+        }
         const out=fmtOutput(s.output);
         // The badge carries the status; the line explains it (error / skip reason).
         const rbLine = (rb && s.rollback.message) ? `<div class="rb${s.rollback.status==='failed'?' err':''}">${icon('undo')}<span>${esc(rb[1][0].toUpperCase()+rb[1].slice(1))}: ${esc(s.rollback.message)}</span></div>` : '';
-        const body=(!ok && s.error_message ? `<div class="err">${esc(s.error_message)}</div>` : '')+rbLine+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
-        return `<details class="outcard" id="out-step-${i}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx">#${i+1}</span>
-          <strong>${esc(s.name||s.command||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||'')}</span>`:''}
-          <span class="sbadges">${rollbackBadge(s.rollback)}${statusBadge(ok?'success':'failed')}</span></summary>${body}</details>`;
+        // Steps with "retry": how many attempts ran, and why the earlier ones failed.
+        const attempts = Number.isInteger(s.attempts) && s.attempts>1 ? s.attempts : 0;
+        const failedAttempts = Array.isArray(s.failed_attempts) ? s.failed_attempts : [];
+        const attemptsBadge = attempts ? `<span class="badge plain" title="The command ran ${attempts} times">${attempts} attempts</span>` : '';
+        // failed_attempts lists every attempt but the last, each followed by its wait.
+        const attemptsLine = failedAttempts.length ? `<div class="note"><span>Earlier attempts:</span><ul class="attempts">${failedAttempts.map(a=>
+            `<li>#${esc(String(a.attempt))} ${a.failure==='timeout'?'timed out':'failed'}${Number.isFinite(a.duration_ms)?` after ${esc(fmtMs(a.duration_ms))}`:''}${a.error?`: ${esc(a.error)}`:''}${Number.isFinite(a.delay_ms)&&a.delay_ms>0?` · retried after ${esc(fmtMs(a.delay_ms))}`:''}</li>`).join('')}</ul></div>` : '';
+        const outLabel = attempts && (out || ok) ? `<div class="note">Output of attempt ${esc(String(attempts))}</div>` : '';
+        const body=(wasCaught ? '<div class="note">Caught by catch: the block went on.</div>' : '')+(!ok && s.error_message ? `<div class="${cancelled?'note':'err'}">${esc(s.error_message)}</div>` : '')+attemptsLine+rbLine+outLabel+(out?`<pre>${esc(out)}</pre>`:'<pre class="faint">(no output)</pre>');
+        return `<details class="outcard${nestCls}" id="${esc(cardId)}"${open?' open':''}><summary>${icon('chev','chev')}<span class="idx"${idxTitle}>#${esc(idxLabel)}</span>
+          <strong title="${esc(s.name||s.command||s.kind||'step')}">${esc(s.name||s.command||s.kind||'step')}</strong>${s.name?`<span class="mono muted">${esc(s.command||s.kind||'')}</span>`:''}
+          <span class="sbadges">${attemptsBadge}${rollbackBadge(s.rollback)}${statusBadge(ok?'success':cancelled?'cancelled':'failed')}</span></summary>${body}</details>`;
       }).join('');
     }
 
+    // The inputs a job's definition declares, or null (none / not an object).
+    function jobInputs(id){
+      const j = state.currentJob && state.currentJob.id===id ? state.currentJob : (state.jobs||[]).find(x=>x.id===id);
+      const inp = j && j.definition && j.definition.inputs;
+      return inp && typeof inp==='object' && !Array.isArray(inp) && Object.keys(inp).length ? inp : null;
+    }
+
+    // Asks for the arguments of a job that declares inputs; resolves to the
+    // arguments object, or null when cancelled. Fields follow each input's type
+    // and start at its default; JSON is checked before sending.
+    let raToken=0;
+    function askArguments(inputs, submit){
+      const kinds = {string:'text', integer:'number', number:'number'};
+      const token = ++raToken;   // a request from an earlier opening must not touch this one
+      const required = d => !(d && typeof d==='object' && Object.prototype.hasOwnProperty.call(d,'default'));
+      // Required inputs first, then the rest, each by name.
+      const entries = Object.entries(inputs).sort(([a,da],[b,db]) => (required(db)-required(da)) || (a<b?-1:a>b?1:0));
+      const showErr = (msg, field) => {
+        $('raErr').querySelector('span').textContent=msg; $('raErr').style.display='';
+        $('raErr').scrollIntoView({block:'nearest'});
+        if(field){ field.classList.add('invalid'); field.setAttribute('aria-invalid','true'); field.focus(); }
+        else $('raErr').focus();
+      };
+      $('raErr').style.display='none';
+      const anySecret = entries.some(([,d])=>d && d.sensitive===true);
+      $('raIntro').textContent = 'Values are stored encrypted with the run and shown in its history to admins.' +
+        (anySecret ? ' Sensitive values are never stored: the history shows ***.' : '');
+      $('raFields').innerHTML = entries.map(([name,d],i)=>{
+        d = (d && typeof d==='object') ? d : {};
+        const type = typeof d.type==='string' ? d.type : 'any';
+        const has = Object.prototype.hasOwnProperty.call(d,'default');
+        const def = has ? d.default : undefined;
+        const fid = 'raF'+i;
+        const label = `<label for="${fid}">${esc(name)}${has?'':'<span class="req" aria-hidden="true">*</span>'} <span class="muted mono">${esc(type)}</span></label>`;
+        const secret = d.sensitive===true;
+        const notes = [d.description||'', has?'':'Required', secret?'Sensitive: shown as *** in run history':''].filter(Boolean);
+        const hint = `<div class="hint" id="${fid}h">${esc(notes.join(' · '))}</div>`;
+        const attrs = `id="${fid}" data-name="${esc(name)}" data-type="${esc(type)}" aria-describedby="${fid}h"${has?'':' aria-required="true"'}`;
+        let control;
+        if(type==='boolean'){
+          control = `<select class="input" ${attrs}>${has?'':'<option value="">— choose —</option>'}<option value="true"${def===true?' selected':''}>true</option><option value="false"${def===false?' selected':''}>false</option></select>`;
+        } else if(kinds[type]){
+          const v = def==null ? '' : String(def);
+          const itype = secret && type==='string' ? 'password' : kinds[type];
+          control = `<input class="input" type="${itype}"${type==='integer'?' step="1"':type==='number'?' step="any"':''} ${attrs} value="${esc(v)}" autocomplete="${secret?'new-password':'off'}" />`;
+        } else {
+          const v = has ? JSON.stringify(def,null,2) : '';
+          control = `<textarea class="input" spellcheck="false" ${attrs} placeholder="JSON">${esc(v)}</textarea>`;
+        }
+        return `<div class="field">${label}${control}${hint}</div>`;
+      }).join('');
+      openOverlay($('runArgs'), '#raFields [data-name]');
+      $('raForm').onsubmit = async (e)=>{
+        e.preventDefault();
+        // No prototype: an input may be named "__proto__".
+        const args=Object.create(null); let bad=null;
+        $$('[data-name]', $('raFields')).forEach(f=>{
+          f.classList.remove('invalid'); f.removeAttribute('aria-invalid');
+          const name=f.dataset.name, type=f.dataset.type, raw=f.value;
+          const fail=(msg)=>{ f.classList.add('invalid'); f.setAttribute('aria-invalid','true'); if(!bad) bad={f,msg}; };
+          // Text the browser cannot read as a number arrives as '': not "left empty".
+          if(f.validity && f.validity.badInput){ fail(name+(type==='integer'?' must be a whole number':' must be a number')); return; }
+          if(raw.trim()===''){
+            // Left empty: the server applies the default; a required input needs a value.
+            if(f.getAttribute('aria-required')) fail(name+' is required');
+            return;
+          }
+          if(type==='string') args[name]=raw;
+          else if(type==='boolean') args[name]= raw==='true';
+          else if(type==='integer'){ const n=Number(raw); if(!Number.isInteger(n)) fail(name+' must be a whole number'); else args[name]=n; }
+          else if(type==='number'){ const n=Number(raw); if(!Number.isFinite(n)) fail(name+' must be a number'); else args[name]=n; }
+          else { try{ args[name]=JSON.parse(raw); }catch(err){ fail(name+': not valid JSON ('+err.message+')'); } }
+        });
+        if(bad){ showErr(bad.msg, bad.f); return; }
+        const current = () => token===raToken && $('runArgs').classList.contains('show');
+        busy($('raOk'),true);
+        try { await submit(args); if(current()) closeOverlay($('runArgs')); }
+        catch(err){
+          if(isAuthErr(err)) return;
+          if(!current()){ toast('Could not queue the run: '+err.message,'err'); return; }
+          busy($('raOk'),false);
+          // "Invalid arguments: input 'x' ..." names the field: mark it.
+          const m = /input '([^']+)'/.exec(err.message||'');
+          const fields = Array.from($('raFields').querySelectorAll('[data-name]'));
+          const field = (m && fields.find(f=>f.dataset.name===m[1])) || null;
+          showErr(err.message, field);
+        }
+        finally { busy($('raOk'),false); }
+      };
+    }
+
     // "Run now" queues a run (202); the page then follows it until it finishes.
-    async function runJob(btn, id){
+    // A job that declares inputs asks for its arguments first.
+    async function runJob(btn, id, args){
+      const inputs = args===undefined ? jobInputs(id) : null;
+      if(inputs){
+        $('runArgs')._returnFocus = btn;
+        askArguments(inputs, (a)=>runJob(btn, id, a).then(ok=>{ if(!ok) throw lastRunError; }));
+        return;
+      }
       busy(btn,true);
-      try { const r=await api('/api/jobs/'+encodeURIComponent(id)+'/run',{method:'POST'});
+      try { const r=await api('/api/jobs/'+encodeURIComponent(id)+'/run', args===undefined ? {method:'POST'} : {method:'POST', json:{arguments:args}});
         toast('Run queued','ok');
         state.selectedRunId=r.id; flow.applyRun(r); renderRunOutput(r);
         await loadRuns(id);
         loadRunsData().then(()=>{ renderJobList(); renderOverview(); }).catch(()=>{});
+        return true;
       } catch(e){
-        if(isAuthErr(e)) return;
+        if(isAuthErr(e)) return true;
+        // From the arguments dialog, a 400 is shown there (the dialog stays open).
+        if(args!==undefined && e.status===400){ lastRunError=e; return false; }
         if(e.status===429){
           const secs=e.retryAfter || (e.body && e.body.retry_after_seconds);
-          toast('The run queue is full'+(secs?'; try again in '+secs+' s':'; try again shortly'),'err');
+          const msg='The run queue is full'+(secs?'; try again in '+secs+' s':'; try again shortly');
+          // From the dialog: keep it open (and the arguments typed) to retry.
+          if(args!==undefined){ lastRunError=new Error(msg); return false; }
+          toast(msg,'err');
         } else toast('Could not queue the run: '+e.message,'err');
+        return true;
       }
-      finally { busy(btn,false); }
+      finally {
+        busy(btn,false);
+        // Closed while sending: focus could not return to the disabled button.
+        if(document.activeElement===document.body && !topOverlay() && btn.isConnected) btn.focus();
+      }
     }
+    let lastRunError=null;
 
     // Follow a job's live runs: while its page shows a queued/running run, poll
     // the job's run list every second (one request covers every live run),
@@ -2008,7 +2320,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     let editingId=null;
     let manifests=null;       // { [command_name]: pluginMeta }
     let allCommands=[];        // string[] of all registered commands
-    let editorVisual=[];       // [{command, name?, params, extra}] (extra: other step fields, kept as-is)
+    let editorSteps=[];        // the definition's steps (the designer edits them in place)
     let editorDefExtra={};     // workflow-level fields other than steps (rollback, timeout_ms, ...), kept as-is
     let editorTab='visual';
     const DEFAULT_DEF = JSON.stringify({steps:[
@@ -2059,14 +2371,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     // edit (workflow timeout_ms, a step's parallel/timeout_ms, ...) are carried
     // over untouched so saving from the visual tab never drops them.
     function visualToJson(){
-      const steps = editorVisual.map(s=>{
-        const o={};
-        if(s.name) o.name=s.name;
-        o.command=s.command;
-        o.params=s.params||{};
-        return Object.assign(o, s.extra||{});
-      });
-      $('jDef').value = JSON.stringify(Object.assign({}, editorDefExtra, {steps}), null, 2);
+      $('jDef').value = JSON.stringify(Object.assign({}, editorDefExtra, {steps:editorSteps}), null, 2);
     }
     const splitFields = (obj, keys) => {
       const extra={}; Object.keys(obj).forEach(k=>{ if(!keys.includes(k)) extra[k]=obj[k]; }); return extra;
@@ -2128,160 +2433,74 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     }, 200); });
     function jsonToVisual(){
       const raw=$('jDef').value.trim();
-      if(!raw){ editorVisual=[]; editorDefExtra={}; setSettingsControls(null); return {ok:true}; }
+      if(!raw){ editorSteps=[]; editorDefExtra={}; if(designer) designer.load(editorSteps, editorDefExtra); setSettingsControls(null); return {ok:true}; }
       let parsed;
       try { parsed=JSON.parse(raw); } catch(e){ return {ok:false, err:'Invalid JSON: '+e.message}; }
       if(!parsed || !Array.isArray(parsed.steps)) return {ok:false, err:'Expected an object with a "steps" array.'};
       if(parsed.steps.some(s=>!s || typeof s!=='object' || Array.isArray(s))) return {ok:false, err:'Every step must be an object.'};
       editorDefExtra = splitFields(parsed, ['steps']);
-      editorVisual = parsed.steps.map(s=>({
-        name: s.name || '',
-        command: s.command || '',
-        params: (s.params && typeof s.params==='object' && !Array.isArray(s.params)) ? s.params : {},
-        extra: splitFields(s, ['name','command','params'])
-      }));
+      editorSteps = parsed.steps;
+      if(designer) designer.load(editorSteps, editorDefExtra);
       setSettingsControls(parsed);
       return {ok:true};
     }
 
+    // Composite activities (Phase 2): only an item without "command" is a block.
+    const BLOCK_KEYS=['sequence','if','switch','fail','branches','foreach','while','try'];
+    const isBlockItem = s => !!s && typeof s==='object' && !Array.isArray(s) && !('command' in s) && BLOCK_KEYS.some(k=>k in s);
+    const blockKind = s => BLOCK_KEYS.find(k=>k in s) || '';
+    // try's catch: a list, or {on: [...], steps: [...]}.
+    const catchList = c => Array.isArray(c) ? c : (c && typeof c==='object' && Array.isArray(c.steps)) ? c.steps : undefined;
+    // A branch: a list, or {name, steps}.
+    const branchList = b => Array.isArray(b) ? b : (b && typeof b==='object' && Array.isArray(b.steps)) ? b.steps : undefined;
+    const branchesOf = b => Array.isArray(b.branches) ? b.branches : [];
+    const plural = (n, one, many) => `${n} ${n===1?one:(many||one+'s')}`;
+    // Every if / switch expression in a block's subtree.
+    function blockConditions(b, depth){
+      const out=[]; if(!b || typeof b!=='object' || depth>40) return out;
+      if(Array.isArray(b)){ b.forEach(x=>out.push(...blockConditions(x, depth+1))); return out; }
+      if(!isBlockItem(b)) return out;
+      if(typeof b.if==='string') out.push(b.if);
+      if(typeof b.switch==='string') out.push(b.switch);
+      if(typeof b.foreach==='string') out.push(b.foreach);
+      if(typeof b.while==='string') out.push(b.while);
+      ['then','else','sequence','default','try','finally','steps'].forEach(k=>out.push(...blockConditions(b[k], depth+1)));
+      branchesOf(b).forEach(br=>out.push(...blockConditions(branchList(br), depth+1)));
+      out.push(...blockConditions(catchList(b.catch), depth+1));
+      if(Array.isArray(b.cases)) b.cases.forEach(c=>out.push(...blockConditions(c && c.steps, depth+1)));
+      return out;
+    }
     // Renderers --------------------------------------------------------------
+    // The visual builder is the designer (GET /admin/designer.js): commands
+    // and blocks, nested, edited in place in editorSteps / editorDefExtra.
+    const designer = (typeof window.OrchaDesigner==='function') ? window.OrchaDesigner({
+      esc, icon, api, toast, confirmDialog, plural, fmtMs, isBlockItem, blockKind, catchList, branchList,
+      paramDefault, defaultParamsFor,
+      manifests: ()=>manifests, commands: ()=>allCommands,
+      currentDef: ()=>Object.assign({}, editorDefExtra, {steps:editorSteps}),
+      onChange: ()=>visualToJson()
+    }) : null;
+    if(designer) designer.mount($('defSteps'), $('defIo'), $('dzStatus'));
     function renderVisual(){
-      const host=$('defSteps');
-      if(!editorVisual.length){
-        host.innerHTML = '<div class="empty-hint">No steps yet. Pick a command below and click <strong>Add step</strong>, or switch to the JSON tab.</div>';
+      if(!designer){
+        $('defSteps').innerHTML = '<div class="alert err"><svg class="i"><use href="#i-warn"/></svg><span>The visual builder could not be loaded. Edit the definition in the JSON or YAML tab.</span></div>';
         return;
       }
-      host.innerHTML = editorVisual.map((s,i)=>renderStepCard(s,i)).join('');
+      designer.render();
     }
-    function renderStepCard(s, i){
-      const m = manifests && manifests[s.command];
-      const params = m && m.parameters ? m.parameters.map(p=>renderParamField(i, p, s.params[p.name])).join('') : renderRawParams(i, s.params);
-      return `<div class="step-card" data-step="${i}">
-        <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(s.command || '(no command)')}</span>
-          ${m ? (m.description?`<span class="muted" style="font-size:12px">${esc(m.description)}</span>`:'') : '<span class="badge plain unknown" title="No manifest for this command">raw</span>'}
-          <span class="sp"></span>${stepExtraChips(s.extra)}
-          <button type="button" class="btn ghost sm icon" data-act="up" data-i="${i}" ${i===0?'disabled':''} title="Move up" aria-label="Move step ${i+1} up">${icon('up')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="down" data-i="${i}" ${i===editorVisual.length-1?'disabled':''} title="Move down" aria-label="Move step ${i+1} down">${icon('down')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="del" data-i="${i}" title="Remove step" aria-label="Remove step ${i+1}">${icon('trash')}</button>
-        </div>
-        <div class="sbd">
-          <div class="param"><div class="pname">name <span class="opt">optional</span></div>
-            <div><input class="input" type="text" data-bind="name" data-i="${i}" value="${esc(s.name||'')}" placeholder="e.g. greet" />
-              <div class="pdesc">Lets later steps reference this one as <code>{{steps.${esc(s.name||'NAME')}.output}}</code>.</div></div></div>
-          ${params}
-        </div>
-      </div>`;
-    }
-    // Step-level settings the builder keeps but does not edit (edit them in JSON).
-    function stepExtraChips(extra){
-      if(!extra) return '';
-      const chips=[];
-      if(extra.parallel===true) chips.push('<span class="tag" title="Runs concurrently with the following steps (edit in JSON)">parallel</span>');
-      if(Number(extra.timeout_ms)>0) chips.push(`<span class="tag" title="Step time limit (edit in JSON)">${icon('clock')}${esc(fmtMs(extra.timeout_ms))}</span>`);
-      return chips.join('');
-    }
-    function renderParamField(i, p, value){
-      const req = p.required ? '<span class="req" title="Required">*</span>' : '';
-      const label = `<div class="pname">${esc(p.name)}${req}</div>`;
-      const desc = p.description ? `<div class="pdesc">${esc(p.description)}</div>` : '';
-      let ctrl='';
-      const v = (value===undefined) ? paramDefault(p) : value;
-      const common = `data-bind="param" data-pname="${esc(p.name)}" data-i="${i}"`;
-      if(p.type==='bool'){
-        ctrl = `<div><input type="checkbox" ${common} data-ptype="bool" ${v?'checked':''} />${desc}</div>`;
-      } else if(p.type==='int'){
-        ctrl = `<div><input class="input" type="number" ${common} data-ptype="int" value="${v===''?'':esc(String(v))}" placeholder="${esc(p.example||'')}" />${desc}</div>`;
-      } else if(p.type==='object'){
-        ctrl = `<div>${renderObjectRows(i, p.name, (v && typeof v==='object') ? v : {})}${desc}</div>`;
-      } else { // string (default)
-        ctrl = `<div><input class="input" type="text" ${common} data-ptype="string" value="${esc(v==null?'':String(v))}" placeholder="${esc(p.example||'')}" />${desc}</div>`;
-      }
-      return `<div class="param">${label}${ctrl}</div>`;
-    }
-    function renderObjectRows(i, pname, obj){
-      const entries=Object.entries(obj||{});
-      const rows = entries.map(([k,val],ri)=>`
-        <div class="kv-row" data-ri="${ri}">
-          <input class="input" type="text" data-bind="kvk" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" value="${esc(k)}" placeholder="key" />
-          <input class="input" type="text" data-bind="kvv" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" value="${esc(val==null?'':String(val))}" placeholder="value" />
-          <button type="button" class="btn ghost sm icon" data-act="kvdel" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" title="Remove" aria-label="Remove entry">${icon('x')}</button>
-        </div>`).join('');
-      return `<div class="kv-rows">${rows}
-        <button type="button" class="kv-add" data-act="kvadd" data-i="${i}" data-pname="${esc(pname)}">+ Add entry</button></div>`;
-    }
-    function renderRawParams(i, params){
-      // Unknown command: render a single raw-JSON textarea for params.
-      const txt = JSON.stringify(params||{}, null, 2);
-      return `<div class="param"><div class="pname">params <span class="opt">JSON</span></div>
-        <div><textarea class="input" data-bind="rawparams" data-i="${i}" spellcheck="false">${esc(txt)}</textarea></div></div>`;
-    }
-
-    // Visual-tab event handling ---------------------------------------------
-    function rerenderAndSync(){ renderVisual(); visualToJson(); }
-    $('defSteps').addEventListener('input', ev=>{
-      const t=ev.target;
-      const i=parseInt(t.dataset.i,10);
-      if(isNaN(i) || !editorVisual[i]) return;
-      const bind=t.dataset.bind;
-      if(bind==='name'){ editorVisual[i].name = t.value; }
-      else if(bind==='param'){
-        const pname=t.dataset.pname, ptype=t.dataset.ptype;
-        if(ptype==='bool') editorVisual[i].params[pname] = t.checked;
-        else if(ptype==='int'){ const n=parseInt(t.value,10); editorVisual[i].params[pname] = isNaN(n) ? '' : n; }
-        else editorVisual[i].params[pname] = t.value;
-      } else if(bind==='kvk' || bind==='kvv'){
-        // Rebuild the object from the DOM rows of this parameter.
-        const pname=t.dataset.pname;
-        const rows=t.closest('.kv-rows').querySelectorAll('.kv-row');
-        const next={};
-        rows.forEach(row=>{
-          const k=row.querySelector('input[data-bind="kvk"]').value;
-          const v=row.querySelector('input[data-bind="kvv"]').value;
-          if(k!=='') next[k]=v;
-        });
-        editorVisual[i].params[pname]=next;
-      } else if(bind==='rawparams'){
-        try { editorVisual[i].params = JSON.parse(t.value || '{}'); t.classList.remove('invalid'); } catch(e){ t.classList.add('invalid'); }
-      }
-      visualToJson();
-    });
-    $('defSteps').addEventListener('click', ev=>{
-      const b=ev.target.closest('button[data-act]'); if(!b) return;
-      const i=parseInt(b.dataset.i,10); if(isNaN(i)) return;
-      const act=b.dataset.act;
-      if(act==='up' && i>0){ const t=editorVisual[i-1]; editorVisual[i-1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); }
-      else if(act==='down' && i<editorVisual.length-1){ const t=editorVisual[i+1]; editorVisual[i+1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); }
-      else if(act==='del'){ editorVisual.splice(i,1); rerenderAndSync(); }
-      else if(act==='kvadd'){
-        // Objects can't hold duplicate empty keys, so at most one blank row is pending at a time.
-        const pname=b.dataset.pname;
-        const obj=editorVisual[i].params[pname] || (editorVisual[i].params[pname]={});
-        if(obj['']===undefined) obj['']='';
-        rerenderAndSync();
-        const rows=$('defSteps').querySelectorAll(`.step-card[data-step="${i}"] .kv-row input[data-bind="kvk"]`);
-        const blank=Array.from(rows).find(x=>x.value===''); if(blank) blank.focus();
-      }
-      else if(act==='kvdel'){
-        const pname=b.dataset.pname, ri=parseInt(b.dataset.ri,10);
-        const obj=editorVisual[i].params[pname]||{};
-        const keys=Object.keys(obj);
-        if(ri>=0 && ri<keys.length){ delete obj[keys[ri]]; rerenderAndSync(); }
-      }
-    });
     function addStep(){
       const cmd=$('addStepCmd').value;
       if(!cmd){ $('addStepCmd').focus(); toast('Select a command to add','err'); return; }
-      editorVisual.push({ name:'', command:cmd, params:defaultParamsFor(cmd), extra:{} });
+      if(!designer) return;
+      designer.addCommand(cmd);
       $('addStepCmd').value='';
-      rerenderAndSync();
-      const cards=$('defSteps').querySelectorAll('.step-card'); const last=cards[cards.length-1];
-      if(last){ last.scrollIntoView({block:'nearest'}); last.querySelector('input')?.focus(); }
     }
     $('addStepBtn').addEventListener('click', addStep);
 
     // Tab switching ----------------------------------------------------------
     function showDefTab(name){
       editorTab = name;
+      if(designer && name!=='visual') designer.stop();
       $('defVisual').style.display = (name==='visual') ? '' : 'none';
       $('defJson').style.display   = (name==='json')   ? '' : 'none';
       $('defYaml').style.display   = (name==='yaml')   ? '' : 'none';
@@ -2464,7 +2683,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         }
         const jsonText=defJsonText(def);
         $('jDef').value=jsonText;
-        editorDefExtra={}; editorVisual=[];
+        editorDefExtra={}; editorSteps=[];
         setSettingsControls(def);
         if(fmt==='yaml'){
           // A bare definition keeps the file's own text (and comments) while editing.
@@ -2576,7 +2795,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       $('jEnabled').checked = job ? !!job.enabled : true;
       $('jDef').value  = job ? JSON.stringify(job.definition, null, 2) : DEFAULT_DEF;
       $('jYaml').value = ''; yamlSync={yaml:'', json:''}; yamlSeq++; yamlStatus('', '');
-      editorDefExtra = {}; editorVisual = [];
+      editorDefExtra = {}; editorSteps = [];
       setSettingsControls(job ? job.definition : null);
       // Until the definition is loaded into the builder below, a settings
       // change could serialise stale builder state.
@@ -2637,7 +2856,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     const flow = (function(){
       const NODE_W=176, NODE_H=54, COL_GAP=64, ROW_GAP=20, PAD=24;
       let canvas=null, ctx=null, tip=null;
-      let nodes=[], edges=[], job=null, runStatus=null; // runStatus: array of bool|null per step
+      let nodes=[], edges=[], job=null, runStatus=null; // runStatus: stepOutcome() per step (or null)
       let hover=-1, sel=-1, drag=-1, dragDX=0, dragDY=0, dpr=1, downX=0, downY=0;
       let onSelect=null; // callback(stepIndex) on node click (not drag)
 
@@ -2654,13 +2873,19 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         for(let i=0;i<n;i++){ if(steps[i].name) nameToIndex[steps[i].name]=i; }
         const deps=Array.from({length:n},()=>new Set());
         for(let i=0;i<n;i++){
-          const s=JSON.stringify(steps[i].params||{}); let m;
+          // A block's references come from anything inside it.
+          const s=JSON.stringify(isBlockItem(steps[i]) ? steps[i] : (steps[i].params||{})); let m;
           // positional {{stepN.output}}
           const re=/\{\{\s*step(\d+)\b/g;
           while((m=re.exec(s))){ const k=parseInt(m[1],10)-1; if(k>=0&&k<n&&k!==i) deps[i].add(k); }
           // named {{steps.<name>.output}}
           const reN=/\{\{\s*steps\.([A-Za-z_]\w*)/g;
           while((m=reN.exec(s))){ const k=nameToIndex[m[1]]; if(k!==undefined&&k!==i) deps[i].add(k); }
+          // Conditions (if / switch, at any depth) name steps without braces.
+          if(isBlockItem(steps[i])) for(const c of blockConditions(steps[i], 0)){
+            const rc=/\bstep(\d+)\b/g; while((m=rc.exec(c))){ const k=parseInt(m[1],10)-1; if(k>=0&&k<n&&k!==i) deps[i].add(k); }
+            const rn=/\bsteps\.([A-Za-z_]\w*)/g; while((m=rn.exec(c))){ const k=nameToIndex[m[1]]; if(k!==undefined&&k!==i) deps[i].add(k); }
+          }
         }
         const level=new Array(n).fill(0);
         for(let it=0;it<n;it++) for(let i=0;i<n;i++) for(const d of deps[i]) level[i]=Math.max(level[i],level[d]+1);
@@ -2668,7 +2893,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         for(let i=0;i<n;i++){
           const L=level[i]; rowOf[L]=(rowOf[L]||0);
           const row=rowOf[L]++;
-          nodes.push({ i, name:(steps[i].name||''), cmd:(steps[i].command||'?'), params:steps[i].params||{},
+          nodes.push({ i, cond:(isBlockItem(steps[i]) ? String(steps[i].if ?? steps[i].switch ?? steps[i].fail ?? steps[i].foreach ?? steps[i].while ?? '') : null), name:(steps[i].name||''), cmd:(isBlockItem(steps[i]) ? blockKind(steps[i])+' block' : (steps[i].command||'?')), params:steps[i].params||{},
             x:PAD+L*(NODE_W+COL_GAP), y:PAD+row*(NODE_H+ROW_GAP) });
         }
         for(let i=0;i<n;i++) for(const d of deps[i]) edges.push([d,i]);
@@ -2713,7 +2938,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         // nodes
         nodes.forEach(nd=>{
           const st = runStatus ? runStatus[nd.i] : null;
-          const tone = st===true ? ok : st===false ? err : null;
+          // Cancelled / not run are outcomes, not failures: muted, no mark.
+          const tone = st==='ok' ? ok : st==='failed' ? err : (st==='cancelled'||st==='skipped') ? faint : null;
+          const mark = st==='ok' || st==='failed';
           ctx.save();
           ctx.shadowColor='rgba(0,0,0,.08)'; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
           roundRect(nd.x,nd.y,NODE_W,NODE_H,9); ctx.fillStyle=panel; ctx.fill();
@@ -2728,10 +2955,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           ctx.fillText(fit('#'+(nd.i+1)+(nd.name?('  '+nd.name):''), NODE_W-40), nd.x+14, nd.y+20);
           ctx.fillStyle=fg; ctx.font='500 13px '+font;
           ctx.fillText(fit(nd.cmd, NODE_W-28), nd.x+14, nd.y+40);
-          if(tone){ // status glyph
+          if(mark){ // status glyph
             const cx=nd.x+NODE_W-16, cy=nd.y+16; ctx.fillStyle=tone; ctx.beginPath(); ctx.arc(cx,cy,6,0,Math.PI*2); ctx.fill();
             ctx.strokeStyle=panel; ctx.lineWidth=1.8; ctx.beginPath();
-            if(st){ ctx.moveTo(cx-3,cy); ctx.lineTo(cx-1,cy+2); ctx.lineTo(cx+3,cy-2); }
+            if(st==='ok'){ ctx.moveTo(cx-3,cy); ctx.lineTo(cx-1,cy+2); ctx.lineTo(cx+3,cy-2); }
             else { ctx.moveTo(cx-2.5,cy-2.5); ctx.lineTo(cx+2.5,cy+2.5); ctx.moveTo(cx+2.5,cy-2.5); ctx.lineTo(cx-2.5,cy+2.5); }
             ctx.stroke();
           }
@@ -2755,7 +2982,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           if(i!==hover){ hover=i; canvas.style.cursor=i>=0?'pointer':'default'; render(); }
           if(i>=0){ const nd=nodes[i];
             tip.style.display='block'; tip.style.left=(nd.x+NODE_W+10)+'px'; tip.style.top=nd.y+'px';
-            tip.textContent=(nd.name?nd.name+' · ':'')+nd.cmd+'\n'+JSON.stringify(nd.params,null,1).slice(0,300);
+            tip.textContent=(nd.name?nd.name+' · ':'')+nd.cmd+'\n'+(nd.cond!==null ? nd.cond.slice(0,300) : JSON.stringify(nd.params,null,1).slice(0,300));
           } else tip.style.display='none';
         });
         canvas.addEventListener('mouseleave', ()=>{ hover=-1; tip.style.display='none'; render(); });
@@ -2776,8 +3003,10 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         clear(){ job=null; canvas=null; ctx=null; nodes=[]; edges=[]; },
         applyRun(run){ // color nodes from a run's step results
           if(!canvas) return;
-          const arr=run && Array.isArray(run.result)?run.result:[];
-          runStatus=nodes.map(nd=>{ const sr=arr[nd.i]; return sr? !!sr.success : null; });
+          const all=run && Array.isArray(run.result)?run.result:[];
+          // With blocks, nested entries follow their block: keep the top level.
+          const arr = all.some(x=>x && typeof x.path==='string') ? all.filter(x=>x && typeof x.path==='string' && !x.path.includes('.')) : all;
+          runStatus=nodes.map(nd=>{ const sr=arr[nd.i]; return stepOutcome(sr); });
           render();
         },
         resize, render

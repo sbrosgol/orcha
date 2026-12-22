@@ -33,12 +33,14 @@
 // Config
 #include "config/YamlConfiguration.hpp"
 #include "config/PluginUploadConfig.hpp"
+#include "config/ConfigValidator.hpp"
 
 // Agent
 #include "agent/CommandAgent.hpp"
 
 // Workflow
 #include "workflow/WorkflowEngine.hpp"
+#include "workflow/IdempotencyKey.hpp"
 
 // Jobs
 #include "jobs/SqliteJobStore.hpp"
@@ -59,9 +61,19 @@ namespace fs = std::filesystem;
  * @brief Bootstrap application services into the service locator.
  * @param run_cancel Cancels every workflow run when stopped (shutdown).
  */
+/// The server secret's file (idempotency keys, run input/output encryption):
+/// jobs.secret_file, else beside the job database; empty for an in-memory
+/// database without one (nothing outlives the process then).
+static std::string server_secret_path(const Orcha::Config::IConfiguration& config) {
+    if (auto file = config.get_string("jobs.secret_file", ""); !file.empty()) return file;
+    const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db");
+    return db.empty() || db == ":memory:" ? std::string() : db + ".key";
+}
+
 void bootstrap_services(Orcha::Core::ServiceLocator& services,
                        const Orcha::Config::IConfiguration& config,
-                       std::stop_token run_cancel) {
+                       std::stop_token run_cancel,
+                       bool server_mode) {
     using namespace Orcha;
 
     // Logger (singleton)
@@ -109,7 +121,9 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
         for (const auto& k : upload.public_keys) options.public_keys.push_back({k.key, k.plugins, k.override_bundled});
         options.config_errors = upload.errors;
         options.max_bytes = static_cast<std::uint64_t>(std::max<int64_t>(1, upload.max_bytes));
-        options.admin_auth_required = Config::AdminConfig::from_config(config).auth_required;
+        // As the agent applies it: auth_required=false is ignored on an exposed bind.
+        options.admin_auth_required = Config::AdminConfig::from_config(config)
+            .for_bind(!Config::ServerConfig::from_config(config).is_loopback()).auth_required;
         services.register_singleton<Core::PluginInstaller>(std::make_shared<Core::PluginInstaller>(
             std::move(options), plugin_manager, discovery, denylist, logger_ptr, nullptr));
     }
@@ -119,11 +133,54 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     engine_options.default_step_timeout = std::chrono::milliseconds(
         std::max<int64_t>(0, config.get_int("workflow.default_timeout_ms", 0)));
     engine_options.cancel = run_cancel;
+    // Per-run budgets (validated >= 1 at startup, so the casts are safe).
+    const auto limit = [&](const char* key, std::int64_t fallback) {
+        return static_cast<std::size_t>(std::max<std::int64_t>(1, config.get_int(key, fallback)));
+    };
+    engine_options.max_parallel_steps = limit("workflow.max_parallel_steps", 8);
+    engine_options.max_steps = limit("workflow.max_steps", 500);
+    engine_options.max_step_output_bytes = limit("workflow.max_step_output_bytes", 1024 * 1024);
+    engine_options.max_run_output_bytes = limit("workflow.max_run_output_bytes", 16 * 1024 * 1024);
+    // One window for every `finally` that runs once a run is stopping.
+    engine_options.cleanup_timeout = std::chrono::milliseconds(limit("workflow.cleanup_timeout_ms", 30000));
+    engine_options.max_strands = limit("workflow.max_strands", 64);
+    engine_options.max_executed_activities = limit("workflow.max_executed_activities", 10000);
+    // Step idempotency keys stay the same across restarts for a stored run:
+    // their secret lives beside the job database (unless that is in memory).
+    // CLI runs are never resumed (random run ids), so they create no file.
+    // jobs.secret_file keeps it elsewhere (another volume, a Docker secret).
+    const auto secret_file = server_secret_path(config);
+    if (server_mode && !secret_file.empty()) {
+        engine_options.idempotency_secret =
+            Workflow::load_or_create_idempotency_secret(secret_file, logger_ptr);
+    }
 
     // Circuit breakers are per command and shared by every engine, so their
     // state persists across runs; workflows opt in with "circuit_breaker": true.
     auto circuit_breakers = std::make_shared<Core::CircuitBreakerRegistry>();
     services.register_singleton<Core::CircuitBreakerRegistry>(circuit_breakers);
+    // {{secrets.<name>}}: files in secrets.directory, then environment
+    // variables with secrets.env_prefix. Neither set: no secrets.
+    {
+        std::vector<std::shared_ptr<const Orcha::Core::ISecretProvider>> providers;
+        if (const auto dir = config.get_string("secrets.directory", ""); !dir.empty()) {
+            // Files the server itself uses are never workflow secrets, even
+            // in (or linked from) that directory.
+            std::vector<std::filesystem::path> protected_files{"orcha.yaml", "config/orcha.yaml",
+                config.get_string("admin.credentials_file", "./orcha-admin.json")};
+            if (const auto key = server_secret_path(config); !key.empty()) protected_files.emplace_back(key);
+            if (const auto db = config.get_string("jobs.db_path", "./orcha-jobs.db"); !db.empty() && db != ":memory:") {
+                for (const char* suffix : {"", "-wal", "-shm", "-journal"}) protected_files.emplace_back(db + suffix);
+            }
+            providers.push_back(std::make_shared<Orcha::Core::DirectorySecretProvider>(dir, std::move(protected_files)));
+        }
+        if (const auto prefix = config.get_string("secrets.env_prefix", ""); !prefix.empty()) {
+            providers.push_back(std::make_shared<Orcha::Core::EnvSecretProvider>(prefix));
+        }
+        if (!providers.empty()) {
+            engine_options.secrets = std::make_shared<Orcha::Core::ChainSecretProvider>(std::move(providers));
+        }
+    }
     engine_options.circuit_breakers = circuit_breakers;
     engine_options.circuit_breaker_config.failure_threshold = static_cast<size_t>(
         std::max<int64_t>(1, config.get_int("workflow.circuit_breaker.failure_threshold", 5)));
@@ -155,9 +212,26 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
     }
     job_store->set_max_runs(static_cast<size_t>(
         std::max<int64_t>(0, config.get_int("jobs.max_runs", 10000))));
+    // Run arguments and outputs are stored encrypted, under the same secret
+    // (otherwise the store's own random one: they would not survive a restart,
+    // like an in-memory store's runs).
+    if (job_store->persistent()) {
+        if (!engine_options.idempotency_secret.empty()) {
+            (void)job_store->set_field_secret(engine_options.idempotency_secret);
+        } else if (auto secret = secret_file.empty() ? std::nullopt
+                                                     : Workflow::read_idempotency_secret(secret_file)) {
+            // The CLI shares the database but never creates the secret.
+            (void)job_store->set_field_secret(*secret);
+        } else {
+            job_store->disable_field_storage();
+        }
+    }
     services.register_singleton<Jobs::IJobStore>(job_store);
     auto job_service = std::make_shared<Jobs::JobService>(
         job_store, engine_factory, logger_ptr, run_cancel);
+    job_service->set_max_argument_bytes(engine_options.max_step_output_bytes);
+    job_service->set_definition_limits(Workflow::DefinitionLimits{
+        engine_options.max_strands, engine_options.max_parallel_steps, engine_options.max_executed_activities});
     services.register_singleton<Jobs::JobService>(job_service);
 
     // Every top-level run (API, dashboard, scheduler) is admitted through the
@@ -273,10 +347,15 @@ int run_cli_mode(Orcha::Core::ServiceLocator& services, const std::string& yaml_
     // Print results
     for (size_t i = 0; i < result.step_results.size(); ++i) {
         const auto& step = result.step_results[i];
-        std::cout << "Step " << (i + 1) << ": "
-                  << "success=" << (step.success ? "true" : "false")
+        // With blocks, entries are depth first: name each by its path.
+        if (step.path.empty()) {
+            std::cout << "Step " << (i + 1) << ": ";
+        } else {
+            std::cout << "Activity " << step.path << (step.kind.empty() ? "" : " (" + step.kind + ")") << ": ";
+        }
+        std::cout << "success=" << (step.success ? "true" : "false")
                   << " error=" << step.error_message
-                  << " output=" << step.output.dump()
+                  << " output=" << (step.kind.empty() ? step.output.dump() : std::string("-"))
                   << std::endl;
     }
 
@@ -336,6 +415,17 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
                      " unfinished run(s) from a previous server as interrupted");
     }
 
+    // Jobs saved before a validation rule existed fail every run; say so once.
+    for (const auto& bad : job_service->invalid_jobs()) {
+        if (bad.schedule_only) {
+            logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is not run by its schedule: " +
+                         bad.error + "; runs started with arguments still work");
+        } else {
+            logger->warn("Saved job '" + bad.name + "' (" + bad.id + ") is no longer a valid workflow and "
+                         "every run of it will fail; edit or delete it: " + bad.error);
+        }
+    }
+
     // Cron scheduler (Phase 3): fire enabled jobs whose schedule_cron is due.
     std::unique_ptr<Jobs::JobScheduler> scheduler;
     const bool scheduler_enabled = config.get_bool("jobs.scheduler_enabled", true);
@@ -346,7 +436,8 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
         scheduler->start();
     }
 
-    const bool admin_on = admin_config.is_serviceable();
+    const auto admin_account = agent.admin_account();
+    const bool admin_on = admin_config.enabled && admin_account->serves() && plugins && discovery;
 
     std::cout << "[Orcha] Listening on http://" << server_config.host
               << ":" << server_config.port << "/\n";
@@ -359,8 +450,12 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
     std::cout << "  GET  /commands  - List commands\n";
     std::cout << "  GET  /swagger   - API documentation\n";
     if (admin_on) {
+        using Mode = Agent::AdminAccount::Mode;
+        const auto mode = admin_account->mode();
         std::cout << "  GET  /admin     - Admin dashboard"
-                  << (admin_config.auth_required ? " (Basic auth)" : "") << "\n";
+                  << (mode == Mode::Open ? " (no login: loopback only)"
+                      : mode == Mode::Setup ? " (FIRST RUN: open it to create the admin account)"
+                      : " (admin login)") << "\n";
         std::cout << "  *    /api/plugins - Plugin admin API\n";
         std::cout << "  *    /api/circuit-breakers - Circuit breaker state/reset\n";
         std::cout << "  *    /api/jobs, /api/runs - Jobs and run history admin API\n";
@@ -436,10 +531,16 @@ auto main(int argc, char* argv[]) -> int {
     // Apply environment variable overrides
     config->merge_environment("ORCHA_");
 
+    // Validate the merged configuration before anything starts: errors exit 2
+    // (a port of 70000 would otherwise wrap), warnings are reported.
+    if (!Config::check_startup_config(*config, std::cerr)) {
+        return 2;
+    }
+
     // Create service locator and bootstrap services
     Core::ServiceLocator services;
     std::stop_source run_cancel;
-    bootstrap_services(services, *config, run_cancel.get_token());
+    bootstrap_services(services, *config, run_cancel.get_token(), /*server_mode=*/argc <= 1);
 
     auto logger = services.get<Utils::ILogger>();
     logger->info("Starting Orcha v" + std::string(Orcha::kVersion) + "...");

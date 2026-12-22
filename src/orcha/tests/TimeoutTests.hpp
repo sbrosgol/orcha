@@ -92,7 +92,7 @@ namespace Orcha::Tests {
 
         inline std::shared_ptr<Core::ICommand> load_plugin(Core::CommandRegistry& registry,
                                                            const char* path, const char* name) {
-            ORCHA_ASSERT(registry.load_command_library(path));
+            ORCHA_ASSERT(registry.load_command_library(path, std::string(name)));
             auto cmd = registry.get_command(name);
             ORCHA_ASSERT(cmd != nullptr);
             return cmd;
@@ -179,7 +179,7 @@ namespace Orcha::Tests {
 
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Step timed out after 100 ms"));
-        ORCHA_ASSERT(result.step_results[1].command_name.empty()); // never started
+        ORCHA_ASSERT(result.step_results[1].skipped); // never started
         ORCHA_ASSERT(elapsed >= 100 && elapsed < 1000);
         std::cout << "[PASS] test_step_timeout_cooperative\n";
     }
@@ -240,7 +240,8 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT(result.step_results[0].success);
         ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Workflow timed out after 150 ms"));
-        ORCHA_ASSERT(result.step_results[2].command_name.empty());
+        ORCHA_ASSERT(result.step_results[2].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[2].error_message, std::string("Not run: step 2 timed out"));
         ORCHA_ASSERT(ms_since(start) < 1000);
         std::cout << "[PASS] test_workflow_timeout\n";
     }
@@ -266,12 +267,15 @@ namespace Orcha::Tests {
 
         ORCHA_ASSERT_FALSE(result.success);
         ORCHA_ASSERT_EQ(result.step_results[0].error_message, std::string("Cancelled: stopped"));
-        ORCHA_ASSERT(result.step_results[1].command_name.empty());
+        ORCHA_ASSERT(result.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(result.step_results[1].error_message, std::string("Not run: the run was cancelled"));
         ORCHA_ASSERT(ms_since(start) < 1000);
 
         // Already cancelled: nothing runs at all.
         auto again = engine.execute(def);
-        ORCHA_ASSERT_EQ(again.step_results[0].error_message, std::string("Cancelled"));
+        ORCHA_ASSERT(again.step_results[0].skipped && again.step_results[1].skipped);
+        ORCHA_ASSERT_EQ(again.step_results[0].error_message, std::string("Not run: the run was cancelled"));
+        ORCHA_ASSERT_EQ(again.error_message, std::string("Cancelled"));
         std::cout << "[PASS] test_cancel_running_workflow\n";
     }
 
@@ -348,10 +352,18 @@ namespace Orcha::Tests {
         // refused plugin's old address yields a false global-buffer-overflow.
         // Load the versioned plugin first and refuse the legacy one last.
         Core::CommandRegistry registry;
-        ORCHA_ASSERT(registry.load_command_library(ORCHA_TEST_SLOW_PLUGIN_PATH));
-        ORCHA_ASSERT(registry.unregister_command("slow_test_plugin"));
-        ORCHA_ASSERT_FALSE(registry.load_command_library(ORCHA_TEST_LEGACY_PLUGIN_PATH));
-        ORCHA_ASSERT_FALSE(registry.has_command("slow_test_plugin"));
+        ORCHA_ASSERT(registry.load_command_library(ORCHA_TEST_SLOW_PLUGIN_PATH, "orcha_test_slow_plugin"));
+        ORCHA_ASSERT(registry.unregister_command("orcha_test_slow_plugin"));
+        ORCHA_ASSERT_FALSE(registry.load_command_library(ORCHA_TEST_LEGACY_PLUGIN_PATH, std::nullopt));   // refused by ABI
+        ORCHA_ASSERT_FALSE(registry.has_command("orcha_test_slow_plugin"));
+#if defined(ORCHA_TEST_FOREIGN_PLUGIN_PATH)
+        // ABI 3 also checks the build fingerprint.
+        const auto foreign = registry.try_load_command_library(ORCHA_TEST_FOREIGN_PLUGIN_PATH, std::nullopt);
+        ORCHA_ASSERT(foreign.is_err());
+        ORCHA_ASSERT(foreign.error().find("was built with libstdc++-9-cxx11abi0;cxx20+;nlohmann-json-2-json_abi, host has ") !=
+                     std::string::npos);
+        ORCHA_ASSERT(std::string(Core::kPluginAbiFingerprint).find(";cxx20+;nlohmann-json-3-json_abi") != std::string::npos);
+#endif
         std::cout << "[PASS] test_plugin_abi_version_checked\n";
 #else
         std::cout << "[SKIP] test_plugin_abi_version_checked (no test plugins)\n";

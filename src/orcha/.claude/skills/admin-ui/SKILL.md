@@ -5,17 +5,30 @@ description: Build, run, seed and visually verify the Orcha /admin dashboard (ag
 
 # Orcha admin UI — change, run, verify
 
-The whole dashboard is **one embedded HTML/CSS/JS file**: `agent/dashboard_embedded.hpp`
+The dashboard is **one embedded HTML/CSS/JS file**: `agent/dashboard_embedded.hpp`
 (`kDashboardHtml`, a C++ raw string `R"HTML( ... )HTML"`), served at `GET /admin` by
-`agent/routes/DashboardRoute.hpp`. There is no build step for the front end; any edit
-requires rebuilding the `orcha` binary.
+`agent/routes/DashboardRoute.hpp`, plus the **workflow designer**,
+`agent/designer_embedded.hpp` (`kDesignerJs`, `R"JS( ... )JS"`), served at
+`GET /admin/designer.js` and loaded by the page before its own script. There is no build
+step for the front end; any edit requires rebuilding the `orcha` binary.
+
+The designer is a factory, `window.OrchaDesigner(ui)`: the page passes its helpers (`esc`,
+`icon`, `api`, `confirmDialog`, manifests, `currentDef`, `onChange`, ...) and mounts it on
+`#defSteps` (the activity tree), `#defIo` (inputs/outputs) and `#dzStatus` (the server
+check). It edits `editorSteps` / `editorDefExtra` **in place** by path (a list of keys from
+the steps array; `data-p` / `data-list` attributes), so fields it does not edit are kept;
+`visualToJson()` serialises them. It injects its own CSS (tokens only). Problems and
+completions come from `POST /api/definitions/validate` (`errors[].path`, `scopes`,
+`inputs`); never re-implement validation or scope rules in JS. If the asset fails to load,
+the visual tab says so and JSON/YAML still work.
 
 ## Rules for editing the dashboard
 
 - **No external assets.** No CDN scripts, web fonts or remote images: the agent must work
   air-gapped. Icons are an inline SVG `<symbol>` sprite (`<use href="#i-name"/>`); charts are
   hand-rolled SVG (`renderRunsChart`); the flow chart is Canvas (`flow` module).
-- **Never write the sequence `)HTML"`** inside the page. It terminates the raw string.
+- **Never write the sequence `)HTML"`** inside the page, or `)JS"` inside the designer. They
+  terminate the raw strings.
 - **Colors come from tokens only** (`--bg --panel --line --fg --muted --faint --accent --ok
   --warn --err --info --violet --pink` …). Each token is defined three times: `:root` (light),
   `:root[data-theme="dark"]`, and `@media (prefers-color-scheme: dark) :root[data-theme="system"]`.
@@ -36,8 +49,8 @@ requires rebuilding the `orcha` binary.
   screen readers still need with `.sr-sm` (e.g. icon-only buttons keep an `aria-label`);
   rows with badges must wrap (`flex-wrap`), never clip.
 - **The job editor must never drop fields it does not edit.** `jsonToVisual()` keeps
-  workflow-level extras in `editorDefExtra` and per-step extras in `step.extra`;
-  `visualToJson()` writes them back. Workflow settings with controls (`rollback`,
+  workflow-level fields in `editorDefExtra` and the steps tree as parsed in `editorSteps`;
+  the designer changes only the keys it edits, and `visualToJson()` writes both back. Workflow settings with controls (`rollback`,
   `circuit_breaker`) are mirrored both ways between the controls, the visual builder and
   the JSON tab (`setSettingsControls`, `onSettingChange`). New editable fields follow the
   same pattern.
@@ -56,20 +69,61 @@ requires rebuilding the `orcha` binary.
   review must always say that installing runs the plugin's code in the server.
   `/api/plugins/_uploads` `keys` are `{id, plugins|null, override_bundled}`; staged
   uploads carry `allowed_by` (the key scope that permits the name). A downgrade
-  review shows `#upConfirm`; Install stays disabled until it is ticked and then
-  sends `{allow_downgrade: true}`.
+  review (`change` `downgrade`, or `unversioned`: an unversioned build over a
+  versioned one; see `upNeedsConfirm`) shows `#upConfirm`; Install stays
+  disabled until it is ticked and then sends `{allow_downgrade: true}`.
   `/api/plugins` entries carry `source` (`bundled`|`uploaded`) and, for an upload
   that overrides a bundled plugin, `overrides {version, library_path}`.
   `/api/plugins/_uploads` is fetched in `refreshAll()` (fail-soft).
 - API contracts the page relies on: `/api/plugins`, `/api/plugins/_uploads`, `/api/jobs`, `/api/runs`,
-  `/api/definitions/convert`, `/api/circuit-breakers` (+ `POST /{command}/reset`); run `result[]` step entries may carry
+  `/api/definitions/convert`, `/api/definitions/validate` (designer), `/api/circuit-breakers` (+ `POST /{command}/reset`); run `result[]` step entries may carry
   `rollback: {status: rolled_back|failed|skipped|not_supported, message?}`.
 - Auth: Basic token in `sessionStorage` (`orcha_auth`); `api()` handles 401 → login view.
-  `/admin` itself is unauthenticated; only `/api/*` is gated.
+  `/admin` itself is unauthenticated; only `/api/*` is gated. `showLogin()` asks
+  `GET /api/setup` (no login) and shows `#setupForm` ("Create the admin account")
+  instead of `#loginForm` when `setup_required`; `#login[data-mode]` is
+  `checking|login|setup` (forms hidden while checking, so sign-in never flashes).
+  Setup success stores the new Basic token and enters the app; 409 (claimed
+  meanwhile) falls back to sign-in with a message. `#login` scrolls: keep auth
+  cards reachable on short windows.
 - Cron in the backend is evaluated in **UTC** (`jobs/CronExpr.hpp`). The JS preview
   (`cronNext`) must match in UTC and display results in local time.
 - Keep keyboard and screen-reader support: focus-visible rings, `aria-*` on toggles, tabs and
   dialogs, Esc closes overlays, Tab is trapped in overlays.
+
+## Design principles (orchestration console)
+
+The operator's questions, in order: *Is anything broken or about to break?
+What is running now? Why did this run fail, and where did the time go?* Layout
+follows that order.
+
+- **Action first.** Things needing attention (open breakers, failed rollbacks,
+  recent failures, a full queue) come before KPIs and breakdowns, on desktop and
+  phone. Healthy summaries never hide unavailable data.
+- **Colour means status.** `--ok/--warn/--err` are reserved for run, step,
+  breaker and rollback outcomes. Metadata badges (trigger, source, tags) use
+  neutral tones, never red/pink next to a `failed` badge.
+- **Every number states its window.** A KPI computed from a page of runs says
+  "last N runs"; a time chart is fed by a server aggregate covering the whole
+  period, not by the latest page. Polling must not re-download step output.
+- **Show every status.** Counts and filters include `cancelled`, `interrupted`
+  and `skipped`, not only success/failed/running/queued.
+- **Runs are addressable.** Selecting a run updates the hash
+  (`#/jobs/<id>/runs/<runId>`); a link reproduces the view.
+- **History is rendered from the run, not the current job.** Step labels come
+  from the stored `result[].step`/`name`, never `definition.steps[i]` of a job
+  that may have been edited since.
+- **No hints for behaviour that doesn't exist.** Copy describes what an
+  interaction does (the flow canvas drag only moves the drawing).
+- **Visualisations have a DOM equivalent.** Canvas/SVG charts and graphs get a
+  text alternative (sr-only list/table) and keyboard-focusable nodes; anything
+  clickable in them is also reachable without a mouse or by touch.
+- **Rows that open something are keyboard targets.** A clickable `<tr>` puts a
+  `<button class="linkish">` or `<a href>` in its primary cell; never rely on a
+  row click handler alone.
+- **Invalid is not "off".** A control mirroring a definition value that is
+  present but invalid shows an inline invalid state, not its default.
+- Empty output renders "(no output)" for both `undefined` and `null`.
 
 ## Run it
 
@@ -137,6 +191,11 @@ results through the API (each prints `ok`/`FAIL` per check; exit 1 on a failure 
 # (picker + drop), tab keyboard support, remembered tab. Any agent with the echo plugin.
 node .claude/skills/admin-ui/scripts/editor-yaml.mjs http://127.0.0.1:8091 <scratch>/editor [390 844]
 
+# Workflow designer: toolbox, every block kind's settings and lists, completions,
+# problems pinned to activities, Move / drag and drop, Esc, inputs/outputs, and a
+# lossless save (unedited fields kept). Saves a job named "designer-flow-job".
+node .claude/skills/admin-ui/scripts/designer-flow.mjs http://127.0.0.1:8091 <scratch>/designer [390 844]
+
 # Plugin uploads: needs a prepared pair of servers (uploads on/off), a signing key and
 # signed fixtures. OpenSSL 3 is required (OPENSSL=/opt/homebrew/bin/openssl on macOS).
 bash .claude/skills/admin-ui/scripts/upload-env.sh start <scratch>/up 8094 8095
@@ -146,6 +205,17 @@ bash .claude/skills/admin-ui/scripts/upload-env.sh stop <scratch>/up
 ```
 
 `upload-flow.mjs` changes server state: run `upload-env.sh start` again before re-running it.
+
+First-run setup needs servers with **no** admin password and a fresh
+`admin.credentials_file` (the run claims both; restart with new files to rerun):
+
+```bash
+# two such servers, e.g. ORCHA_SERVER_PORT=8096 / 8097, each from its own empty run dir
+node .claude/skills/admin-ui/scripts/setup-flow.mjs http://127.0.0.1:8096 http://127.0.0.1:8097 <scratch>/setup [390 844]
+```
+
+Run harnesses from bash (or pass width and height as separate words): zsh does
+not split `$size`, and a single "390 844" argument silently runs at a NaN width.
 For a new flow, build on `scripts/cdp.mjs` (browser, `check`, `until`, `mouse`, `setFiles`,
 `login`, `finish`). Pitfalls it documents:
 

@@ -165,6 +165,24 @@ namespace Orcha::Jobs {
         std::optional<std::string> finished_at;
         Json result = Json(nullptr);
         std::string error;
+        /// The bound arguments the run started with (null: the workflow
+        /// declares no inputs), sensitive ones as "***". Stored encrypted.
+        Json inputs = Json(nullptr);
+        /// The real bound arguments, sensitive ones included, for the
+        /// engine. In memory only: never stored or serialized.
+        Json arguments = Json(nullptr);
+        /// outputs as handed to a calling run (WorkflowResult::caller_outputs).
+        /// In memory only.
+        Json caller_outputs = Json(nullptr);
+        /// The workflow's evaluated "outputs" (null unless it succeeded and
+        /// declares outputs). Stored encrypted.
+        Json outputs = Json(nullptr);
+        /// The store already holds these inputs (set by insert_run/get_run),
+        /// so update_run need not write them again. Not serialized.
+        bool inputs_stored = false;
+        /// Stored fields that could not be decrypted ("inputs", "outputs"):
+        /// they read as null. Serialized only when not empty.
+        std::vector<std::string> unreadable_fields;
 
         [[nodiscard]] Json to_json() const {
             Json o = Json::object();
@@ -177,6 +195,9 @@ namespace Orcha::Jobs {
             o["finished_at"] = finished_at ? Json(*finished_at) : Json(nullptr);
             o["result"] = result;
             o["error"] = error;
+            o["inputs"] = inputs;
+            o["outputs"] = outputs;
+            if (!unreadable_fields.empty()) o["unreadable_fields"] = unreadable_fields;
             return o;
         }
     };
@@ -202,8 +223,8 @@ namespace Orcha::Jobs {
         // Runs
         /// Assigns id and queued_at if empty. Returns false on error.
         [[nodiscard]] virtual bool insert_run(RunRecord& run) = 0;
-        /// Updates status, started_at, finished_at, result and error of an
-        /// existing run that is still queued/running (a final status never
+        /// Updates status, started_at, finished_at, result, error, inputs and
+        /// outputs of an existing run that is still queued/running (a final status never
         /// changes). Returns false if there was no such live run, or on error.
         [[nodiscard]] virtual bool update_run(const RunRecord& run) = 0;
         /// Marks runs that other (dead) processes left queued/running as
