@@ -396,6 +396,53 @@ namespace Orcha::Tests {
 #endif
     }
 
+    // The command used to inherit the server's whole environment, so any step
+    // could print ORCHA_ADMIN_PASSWORD or a secrets.env_prefix variable.
+    inline void test_shell_exec_does_not_leak_server_environment() {
+#if defined(ORCHA_TEST_SHELLEXEC_PATH) && !defined(_WIN32)
+        using namespace timeouts;
+        struct Var {
+            const char* name;
+            Var(const char* n, const char* value) : name(n) { ::setenv(n, value, 1); }
+            ~Var() { ::unsetenv(name); }
+        };
+        const Var password("ORCHA_ADMIN_PASSWORD", "leak-admin");
+        const Var secret("MYAPP_DB_PASSWORD", "leak-secret");   // any secrets.env_prefix
+        const Var locale("LC_STEP_TEST", "kept");
+
+        Core::CommandRegistry registry;
+        auto shell = load_plugin(registry, ORCHA_TEST_SHELLEXEC_PATH, "shell_exec");
+        const auto run = [&](const Json& params) { return shell->execute_with_control(params, {}); };
+
+        const auto seen = run(Json{{"cmd", "env"}})["output"].get<std::string>();
+        ORCHA_ASSERT(seen.find("leak-") == std::string::npos);
+        ORCHA_ASSERT(seen.find("ORCHA_") == std::string::npos);
+        ORCHA_ASSERT(seen.find("LC_STEP_TEST=kept") != std::string::npos);
+        ORCHA_ASSERT(seen.find("PATH=") != std::string::npos);
+
+        // `env` passes values explicitly; they win over inherited ones and are
+        // data, not shell text.
+        const auto passed = run(Json{{"cmd", "printf '%s|%s|%s|%s' \"$A\" \"$N\" \"$B\" \"$LC_STEP_TEST\""},
+                                     {"env", {{"A", "x; echo $(id) \"q\""}, {"N", 5}, {"B", true}, {"LC_STEP_TEST", "mine"}}}});
+        ORCHA_ASSERT_EQ(passed["output"].get<std::string>(), std::string("x; echo $(id) \"q\"|5|true|mine"));
+
+        // Refused before anything runs; messages never hold a value.
+        const auto refused = [&](const Json& env, const std::string& message) {
+            const auto out = run(Json{{"cmd", "echo ran"}, {"env", env}});
+            ORCHA_ASSERT_FALSE(out["success"].get<bool>());
+            ORCHA_ASSERT_EQ(out["error"].get<std::string>(), message);
+            ORCHA_ASSERT_FALSE(out.contains("output"));
+        };
+        refused(Json("A=1"), "'env' must be an object of variable names to values");
+        refused(Json{{"A", Json::array({"v"})}}, "'env.A' must be a string, number or boolean");
+        refused(Json{{"A=B", "v"}}, "Invalid environment variable name 'A=B'");
+        refused(Json{{"A", std::string("v\0w", 3)}}, "Environment variable 'A' contains a NUL byte");
+        std::cout << "[PASS] test_shell_exec_does_not_leak_server_environment\n";
+#else
+        std::cout << "[SKIP] test_shell_exec_does_not_leak_server_environment\n";
+#endif
+    }
+
     inline void test_shell_exec_timeout_kills_process_group() {
 #if defined(ORCHA_TEST_SHELLEXEC_PATH) && !defined(_WIN32)
         using namespace timeouts;
@@ -513,6 +560,7 @@ namespace Orcha::Tests {
         test_cancel_reaches_parallel_steps();
         test_cancel_reaches_nested_run_job();
         test_shell_exec_basic();
+        test_shell_exec_does_not_leak_server_environment();
         test_shell_exec_timeout_kills_process_group();
         test_shell_exec_cancellation();
         test_http_request_timeouts_and_cancellation();

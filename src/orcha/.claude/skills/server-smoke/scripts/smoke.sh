@@ -219,6 +219,11 @@ start_in "$W" ORCHA_ADMIN_PASSWORD=smoke-pw ORCHA_SECRETS_DIRECTORY=./vault ORCH
   sres=$(srun s-ok "$sdef")
   check "secrets job run succeeded" success "$(echo "$sres" | jq_ 'd["status"]')"
   check "file and env values masked" "db=*** key=***" "$(echo "$sres" | jq_ 'd["result"][0]["output"]["output"].strip()')"
+  eres=$(srun s-env '{"secrets":["api_key"],"steps":[{"command":"shell_exec","params":{"cmd":"printf %s \"$KEY\" | wc -c; echo key=$KEY","env":{"KEY":"{{secrets.api_key}}"}}}]}')
+  check "secret passed through env, masked" "13 key=***" "$(echo "$eres" | jq_ '" ".join(d["result"][0]["output"]["output"].split())')"
+  lenv=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=10' -d '{"steps":[{"command":"shell_exec","params":{"cmd":"env; cat /proc/$PPID/environ 2>/dev/null; true"}}]}' "$URL/workflow")
+  check "ad-hoc step ran" success "$(echo "$lenv" | jq_ 'd["status"]')"
+  check "step never sees the server's credentials" no "$(echo "$lenv" | grep -qE 'smoke-pw|Env1S3cretVal|ORCHA_ADMIN' && echo yes || echo no)"
   check "response never holds a secret" no "$(echo "$sres" | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
   mres=$(srun s-missing '{"secrets":["nope"],"steps":[{"command":"shell_exec","params":{"cmd":"touch ran"}}]}')
   check "missing secret fails the run" failed "$(echo "$mres" | jq_ 'd["status"]')"

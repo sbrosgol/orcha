@@ -97,6 +97,8 @@ FROM ubuntu:24.04 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# tini is mode 0711 to keep workflow steps from reading its environment: see
+# ENTRYPOINT.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libstdc++6 \
         libssl3 \
@@ -108,6 +110,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && (userdel -r ubuntu 2>/dev/null || true) \
     && groupadd --system --gid 1000 orcha \
     && useradd  --system --uid 1000 --gid orcha --home /app --shell /usr/sbin/nologin orcha \
+    && chmod 0711 /usr/bin/tini \
     && mkdir -p /app/logs /app/data /app/config \
     && chown -R orcha:orcha /app
 
@@ -131,5 +134,10 @@ ENV ORCHA_ADMIN_CREDENTIALS_FILE=/app/data/orcha-admin.json
 EXPOSE 8070
 
 # tini reaps zombies and forwards signals so Ctrl-C / docker stop works cleanly.
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# As PID 1 it runs as the same user as workflow steps and holds the server's
+# environment (admin password, API token). Linux hides /proc/<pid>/environ of a
+# program its user may run but not read (tini is 0711), but only if that user
+# starts it: the container runtime is privileged, hence the shell, which exec
+# replaces with tini.
+ENTRYPOINT ["/bin/sh", "-c", "exec /usr/bin/tini -- \"$@\"", "sh"]
 CMD ["/app/orcha"]

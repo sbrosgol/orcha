@@ -51,6 +51,14 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   processes, network) must poll `control.should_stop()` / use `remaining()`.
   Use `commands/Process.hpp` and `commands/HttpClient.hpp` rather than raw
   `popen`/`system` or synchronous Beast calls (Beast timeouts only apply to async ops).
+- **Child processes never inherit the server's environment** (it holds the
+  admin password, API token and env secrets): `Process::run_shell` passes an
+  allowlist (`inherits_variable`) plus the step's `env`. Never add a variable
+  that may hold a credential, and never spawn with `environ`. `main` is
+  non-dumpable on Linux so steps can't read `/proc/<pid>/environ`; for the
+  same reason the image makes `tini` unreadable and starts it through `sh`
+  (the trick fails when the container runtime starts it). Not a sandbox:
+  steps still run as the server's user.
 - **Plugin ABI**: every plugin expands `ORCHA_PLUGIN_ABI_EXPORT()` once.
   Changing `ICommand`'s layout (adding/reordering virtuals) requires bumping
   `kPluginAbiVersion` (currently 3) and rebuilding all plugins; the registry
