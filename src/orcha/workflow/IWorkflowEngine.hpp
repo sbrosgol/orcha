@@ -416,6 +416,24 @@ namespace Orcha::Workflow {
     [[nodiscard]] std::optional<std::string> reference_error(const WorkflowDefinition& definition);
 
     /**
+     * @brief What each activity of @p definition (JSON, valid or not) may
+     *        refer to, for the designer's completions: the scope rules of
+     *        reference_error(), applied to the tree as written (malformed
+     *        parts are skipped; nothing is validated).
+     *
+     * Linear in the definition: {"activities": {location: {"list": list
+     * location, "index": i, "positions": N ({{step1..N}}), "loop": true and
+     * "loops": [names] inside a loop, "error": true inside a catch,
+     * "condition_list": its body's list for a while tested after each
+     * iteration}}, "lists": {location: {"names": [name or null per item],
+     * "parent": the activity holding the list (absent at the top), "sees": a
+     * list visible whole (the try body, for catch/finally)}}}. An activity
+     * sees the names before it in its list, then the "sees" list, then the
+     * same from its parent activity, up to the top.
+     */
+    [[nodiscard]] Json visible_names(const Json& definition);
+
+    /**
      * @struct WorkflowDefinition
      * from_json() and reference_error() are defined in WorkflowEngine.cpp:
      * use them from targets that link the `workflow` library.

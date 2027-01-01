@@ -5,17 +5,30 @@ description: Build, run, seed and visually verify the Orcha /admin dashboard (ag
 
 # Orcha admin UI — change, run, verify
 
-The whole dashboard is **one embedded HTML/CSS/JS file**: `agent/dashboard_embedded.hpp`
+The dashboard is **one embedded HTML/CSS/JS file**: `agent/dashboard_embedded.hpp`
 (`kDashboardHtml`, a C++ raw string `R"HTML( ... )HTML"`), served at `GET /admin` by
-`agent/routes/DashboardRoute.hpp`. There is no build step for the front end; any edit
-requires rebuilding the `orcha` binary.
+`agent/routes/DashboardRoute.hpp`, plus the **workflow designer**,
+`agent/designer_embedded.hpp` (`kDesignerJs`, `R"JS( ... )JS"`), served at
+`GET /admin/designer.js` and loaded by the page before its own script. There is no build
+step for the front end; any edit requires rebuilding the `orcha` binary.
+
+The designer is a factory, `window.OrchaDesigner(ui)`: the page passes its helpers (`esc`,
+`icon`, `api`, `confirmDialog`, manifests, `currentDef`, `onChange`, ...) and mounts it on
+`#defSteps` (the activity tree), `#defIo` (inputs/outputs) and `#dzStatus` (the server
+check). It edits `editorSteps` / `editorDefExtra` **in place** by path (a list of keys from
+the steps array; `data-p` / `data-list` attributes), so fields it does not edit are kept;
+`visualToJson()` serialises them. It injects its own CSS (tokens only). Problems and
+completions come from `POST /api/definitions/validate` (`errors[].path`, `scopes`,
+`inputs`); never re-implement validation or scope rules in JS. If the asset fails to load,
+the visual tab says so and JSON/YAML still work.
 
 ## Rules for editing the dashboard
 
 - **No external assets.** No CDN scripts, web fonts or remote images: the agent must work
   air-gapped. Icons are an inline SVG `<symbol>` sprite (`<use href="#i-name"/>`); charts are
   hand-rolled SVG (`renderRunsChart`); the flow chart is Canvas (`flow` module).
-- **Never write the sequence `)HTML"`** inside the page. It terminates the raw string.
+- **Never write the sequence `)HTML"`** inside the page, or `)JS"` inside the designer. They
+  terminate the raw strings.
 - **Colors come from tokens only** (`--bg --panel --line --fg --muted --faint --accent --ok
   --warn --err --info --violet --pink` …). Each token is defined three times: `:root` (light),
   `:root[data-theme="dark"]`, and `@media (prefers-color-scheme: dark) :root[data-theme="system"]`.
@@ -36,8 +49,8 @@ requires rebuilding the `orcha` binary.
   screen readers still need with `.sr-sm` (e.g. icon-only buttons keep an `aria-label`);
   rows with badges must wrap (`flex-wrap`), never clip.
 - **The job editor must never drop fields it does not edit.** `jsonToVisual()` keeps
-  workflow-level extras in `editorDefExtra` and per-step extras in `step.extra`;
-  `visualToJson()` writes them back. Workflow settings with controls (`rollback`,
+  workflow-level fields in `editorDefExtra` and the steps tree as parsed in `editorSteps`;
+  the designer changes only the keys it edits, and `visualToJson()` writes both back. Workflow settings with controls (`rollback`,
   `circuit_breaker`) are mirrored both ways between the controls, the visual builder and
   the JSON tab (`setSettingsControls`, `onSettingChange`). New editable fields follow the
   same pattern.
@@ -63,7 +76,7 @@ requires rebuilding the `orcha` binary.
   that overrides a bundled plugin, `overrides {version, library_path}`.
   `/api/plugins/_uploads` is fetched in `refreshAll()` (fail-soft).
 - API contracts the page relies on: `/api/plugins`, `/api/plugins/_uploads`, `/api/jobs`, `/api/runs`,
-  `/api/definitions/convert`, `/api/circuit-breakers` (+ `POST /{command}/reset`); run `result[]` step entries may carry
+  `/api/definitions/convert`, `/api/definitions/validate` (designer), `/api/circuit-breakers` (+ `POST /{command}/reset`); run `result[]` step entries may carry
   `rollback: {status: rolled_back|failed|skipped|not_supported, message?}`.
 - Auth: Basic token in `sessionStorage` (`orcha_auth`); `api()` handles 401 → login view.
   `/admin` itself is unauthenticated; only `/api/*` is gated. `showLogin()` asks
@@ -177,6 +190,11 @@ results through the API (each prints `ok`/`FAIL` per check; exit 1 on a failure 
 # Job editor: Visual/JSON/YAML tabs, live YAML errors, settings sync, file import
 # (picker + drop), tab keyboard support, remembered tab. Any agent with the echo plugin.
 node .claude/skills/admin-ui/scripts/editor-yaml.mjs http://127.0.0.1:8091 <scratch>/editor [390 844]
+
+# Workflow designer: toolbox, every block kind's settings and lists, completions,
+# problems pinned to activities, Move / drag and drop, Esc, inputs/outputs, and a
+# lossless save (unedited fields kept). Saves a job named "designer-flow-job".
+node .claude/skills/admin-ui/scripts/designer-flow.mjs http://127.0.0.1:8091 <scratch>/designer [390 844]
 
 # Plugin uploads: needs a prepared pair of servers (uploads on/off), a signing key and
 # signed fixtures. OpenSSL 3 is required (OPENSSL=/opt/homebrew/bin/openssl on macOS).

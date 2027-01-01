@@ -1718,7 +1718,122 @@ namespace Orcha::Workflow {
             return std::nullopt;
         }
 
+        // visible_names(): the scope check_list_refs() enforces, as data. It
+        // walks the JSON (not a parsed definition) so a definition with
+        // problems still gets completions; anything malformed is skipped.
+        // Linear in the definition: each list's names are listed once, and
+        // each activity points at its list (the designer follows the links).
+        bool json_is_block(const Json& item) {
+            static const char* const keys[] = {"sequence", "if", "switch", "fail", "branches", "foreach", "while", "try"};
+            if (!item.is_object() || item.contains("command")) return false;
+            for (const char* k : keys) {
+                if (item.contains(k)) return true;
+            }
+            return false;
+        }
+        Json json_name(const Json& item) {
+            if (item.is_object()) {
+                if (const auto it = item.find("name"); it != item.end() && it->is_string() && !it->get<std::string>().empty()) {
+                    return *it;
+                }
+            }
+            return nullptr;
+        }
+        struct ScopeWalk {
+            Json activities = Json::object();
+            Json lists = Json::object();
+            std::vector<std::string> loops;
+
+            /// @p list at @p where, owned by the activity @p parent ("" at the
+            /// top); @p sees: a list it sees whole (a try body, for catch/finally).
+            void list(const Json& items, const std::string& where, const std::string& parent, const std::string& sees,
+                      bool in_catch, size_t top_index, int depth) {
+                if (!items.is_array() || depth > kMaxBlockDepth) return;
+                Json names = Json::array();
+                for (const auto& it : items) names.push_back(json_name(it));
+                Json entry = {{"names", std::move(names)}};
+                if (!parent.empty()) entry["parent"] = parent;
+                if (!sees.empty()) entry["sees"] = sees;
+                lists[where] = std::move(entry);
+                for (size_t i = 0; i < items.size(); ++i) {
+                    activity(items[i], where, i, depth == 0 ? i : top_index, in_catch, depth);
+                }
+            }
+
+            void activity(const Json& item, const std::string& list_where, size_t i, size_t top_index, bool in_catch,
+                          int depth) {
+                const std::string where = list_where + "[" + std::to_string(i) + "]";
+                Json entry = {{"list", list_where}, {"index", i}, {"positions", top_index}};
+                if (!loops.empty()) {
+                    Json named = Json::array();
+                    for (const auto& n : loops) {
+                        if (!n.empty()) named.push_back(n);
+                    }
+                    entry["loop"] = true;
+                    entry["loops"] = std::move(named);
+                }
+                if (in_catch) entry["error"] = true;
+                const bool block = json_is_block(item);
+                // A while tested after each iteration: its condition also sees the body.
+                if (block && item.contains("while") && item.value("test", Json()) == Json("after") &&
+                    item.contains("steps") && item.at("steps").is_array()) {
+                    entry["condition_list"] = where + ".steps";
+                }
+                activities[where] = std::move(entry);
+                if (!block) return;
+
+                const auto field = [&](const char* key) -> const Json* {
+                    const auto it = item.find(key);
+                    return it == item.end() ? nullptr : &*it;
+                };
+                const auto visit = [&](const Json& child, const std::string& part, bool catching = false,
+                                       const std::string& sees = "") {
+                    list(child, where + "." + part, where, sees, in_catch || catching, top_index, depth + 1);
+                };
+                for (const char* key : {"sequence", "then", "else", "default", "try"}) {
+                    if (const Json* l = field(key)) visit(*l, key);
+                }
+                if (const Json* cases = field("cases"); cases && cases->is_array()) {
+                    for (size_t k = 0; k < cases->size(); ++k) {
+                        const Json& c = (*cases)[k];
+                        if (c.is_object() && c.contains("steps")) visit(c.at("steps"), "cases[" + std::to_string(k) + "].steps");
+                    }
+                }
+                // catch / finally see the try body whole (it may not all have run: exists()).
+                const Json* body = field("try");
+                const std::string try_list = body && body->is_array() ? where + ".try" : "";
+                if (const Json* c = field("catch")) {
+                    if (c->is_array()) visit(*c, "catch", true, try_list);
+                    else if (c->is_object() && c->contains("steps")) visit(c->at("steps"), "catch.steps", true, try_list);
+                }
+                if (const Json* f = field("finally")) visit(*f, "finally", false, try_list);
+                if (const Json* brs = field("branches"); brs && brs->is_array()) {
+                    for (size_t k = 0; k < brs->size(); ++k) {
+                        const Json& br = (*brs)[k];
+                        const std::string n = "branches[" + std::to_string(k) + "]";
+                        if (br.is_array()) visit(br, n);
+                        else if (br.is_object() && br.contains("steps")) visit(br.at("steps"), n + ".steps");
+                    }
+                }
+                // A loop's own expression is evaluated outside it: only the body is inside.
+                if (item.contains("foreach") || item.contains("while")) {
+                    const Json n = json_name(item);
+                    loops.push_back(n.is_string() ? n.get<std::string>() : "");
+                    if (const Json* b = field("steps")) visit(*b, "steps");
+                    loops.pop_back();
+                }
+            }
+        };
+
     } // namespace
+
+    Json visible_names(const Json& definition) {
+        ScopeWalk walk;
+        if (definition.is_object() && definition.contains("steps")) {
+            walk.list(definition.at("steps"), "steps", "", "", false, 0, 0);
+        }
+        return Json{{"activities", std::move(walk.activities)}, {"lists", std::move(walk.lists)}};
+    }
 
     std::optional<std::string> reference_error(const WorkflowDefinition& definition) {
         const auto undeclared_input = [&](const std::vector<std::string>& names) -> std::optional<std::string> {

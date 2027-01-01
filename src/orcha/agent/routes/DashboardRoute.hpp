@@ -7,13 +7,16 @@
 
 #include "../IRouteHandler.hpp"
 #include "../dashboard_embedded.hpp"
+#include "../designer_embedded.hpp"
 #include "../../utils/ILogger.hpp"
 
 namespace Orcha::Agent::Routes {
 
     /**
      * @class DashboardRoute
-     * @brief Serves the embedded admin UI (GET /admin).
+     * @brief Serves the embedded admin UI (GET /admin) and its workflow
+     *        designer script (GET /admin/designer.js). Neither needs auth:
+     *        they hold no data; the page signs in for /api/*.
      */
     class DashboardRoute : public IRouteHandler {
     public:
@@ -23,11 +26,17 @@ namespace Orcha::Agent::Routes {
         [[nodiscard]] bool can_handle(
             const std::string& method,
             const std::string& path) const override {
-            return method == "GET" && (path == "/admin" || path == "/admin/");
+            return method == "GET" && (path == "/admin" || path == "/admin/" || path == kDesignerPath);
         }
 
+        static constexpr const char* kDesignerPath = "/admin/designer.js";
+
         [[nodiscard]] HttpResponse handle(const HttpRequest& request) override {
-            (void)request;
+            if (request.path == kDesignerPath) {
+                // Revalidated on every load: it changes with the binary.
+                return HttpResponse(status::OK, "text/javascript; charset=utf-8", std::string(Orcha::Agent::kDesignerJs))
+                    .with_header("Cache-Control", "no-cache");
+            }
             if (logger_) {
                 logger_->debug("Serving admin dashboard");
             }
@@ -36,11 +45,8 @@ namespace Orcha::Agent::Routes {
         }
 
         [[nodiscard]] std::vector<RouteInfo> get_routes() const override {
-            return {{
-                .method = "GET",
-                .path = "/admin",
-                .description = "Admin dashboard UI"
-            }};
+            return {{.method = "GET", .path = "/admin", .description = "Admin dashboard UI"},
+                    {.method = "GET", .path = kDesignerPath, .description = "Workflow designer script for the admin UI"}};
         }
 
     private:

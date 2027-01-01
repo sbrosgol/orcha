@@ -1277,6 +1277,21 @@ namespace Orcha::Agent::Routes {
             value errors = type_with_desc("array", "Invalid definitions: the errors found");
             errors["items"] = err;
             props["errors"] = errors;
+            value scopes = type_with_desc("object",
+                "What each activity may refer to (also for invalid definitions: the tree as written). "
+                "activities: {location (steps[2].then[0]): {list, index, positions ({{step1}} to {{stepN}}), "
+                "loop, loops (enclosing loop names), error (inside a catch), condition_list (a while tested "
+                "after each iteration)}}; lists: {location: {names (one per item, null if unnamed), parent "
+                "(the activity holding it), sees (a list visible whole: the try body for catch/finally)}}. "
+                "An activity sees the names before it in its list, then the sees list, then the same from "
+                "its parent, up to the top");
+            props["scopes"] = scopes;
+            value input = type_of("object");
+            input["properties"] = value::object({{"name", type_of("string")}, {"type", type_of("string")},
+                                                 {"sensitive", type_of("boolean")}});
+            value inputs = type_with_desc("array", "The declared inputs, in definition order");
+            inputs["items"] = input;
+            props["inputs"] = inputs;
             s["properties"] = props;
             s["required"] = value::array({"valid"});
             return s;

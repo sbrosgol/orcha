@@ -305,7 +305,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     .alert a { color:inherit; font-weight:600; }
     .alert.mid { align-items:center; margin-bottom:0; } .alert.mid > span { flex:1; } .alert.mid svg { margin-top:0; }
     .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
-    .chips .tag, .step-card .shd .tag { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+    .chips .tag { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
     .tag svg.i { width:12px; height:12px; flex:none; }
 
     /* ---------- Toolbar ---------- */
@@ -505,28 +505,9 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
                             padding:72px 16px 16px; text-align:center; border:2px dashed var(--accent); border-radius:var(--radius);
                             background:color-mix(in srgb,var(--panel) 90%,var(--accent)); color:var(--accent); font-weight:600; font-size:13px; }
     .def-field.dropping .drop-hint { display:flex; }
-    .step-card { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; background:var(--panel); }
-    .step-card .shd { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px 8px 12px; border-bottom:1px solid var(--line); background:var(--panel-2); border-radius:8px 8px 0 0; }
-    .step-card .shd .n { width:22px; height:22px; border-radius:6px; background:var(--accent-soft); color:var(--accent);
                          font:600 11.5px var(--mono); display:flex; align-items:center; justify-content:center; }
-    .step-card .shd .cmd { font-weight:600; font-family:var(--mono); font-size:12.5px; }
-    .step-card .shd .sp { flex:1; }
-    .step-card .sbd { padding:12px; }
-    .step-card.block .shd .n { background:var(--panel); color:var(--fg-2); border:1px solid var(--line); }
-    .step-card .btree { margin:0; padding-left:18px; font-size:12.5px; color:var(--fg-2); }
-    .step-card .btree li { margin:2px 0; }
-    .step-card .btree .bk { font-family:var(--mono); color:var(--fg); }
-    .step-card .btree .lbl { color:var(--muted); font-size:11.5px; }
     .outcard.nested { margin-left:calc(var(--depth, 1) * 18px); }
     @media (max-width:600px){ .outcard.nested { margin-left:calc(min(var(--depth, 1), 4) * 12px); } }
-    .step-card .param { display:grid; grid-template-columns:140px minmax(0,1fr); gap:10px; align-items:start; margin-bottom:8px; }
-    .step-card .param:last-child { margin-bottom:0; }
-    .step-card .param .pname { font-size:12.5px; color:var(--fg-2); padding-top:7px; font-family:var(--mono); }
-    .step-card .param .pname .req { color:var(--err); margin-left:2px; }
-    .step-card .param .pname .opt { color:var(--faint); font-family:var(--font); font-size:11.5px; }
-    .step-card .param .pdesc { font-size:11.5px; color:var(--muted); margin-top:4px; }
-    .step-card .param input[type=checkbox] { margin-top:9px; }
-    .step-card textarea.input { min-height:90px; }
     .kv-rows { display:flex; flex-direction:column; gap:6px; }
     .kv-row { display:flex; gap:6px; }
     .kv-row .input { flex:1; min-width:0; }
@@ -558,8 +539,6 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       .topbar { padding:10px 16px; } .content { padding:20px 16px 40px; }
       .updated, .crumbs > .root, .crumbs > .root + svg, .flow-hint { display:none; }
       .row2, .cron-row { grid-template-columns:1fr; }
-      .step-card .param { grid-template-columns:1fr; gap:4px; }
-      .step-card .param .pname { padding-top:0; }
       .g-kpi { grid-template-columns:minmax(0,1fr); }
       .tbl .hide-sm { display:none; }
       .tbl .sr-sm, .tabs .sr-sm, .dialog .ft .sr-sm { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
@@ -582,6 +561,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></symbol>
       <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></symbol>
+      <symbol id="i-grip" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
@@ -813,12 +793,14 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
           </div>
           <div id="defWarn" class="alert" style="display:none"><svg class="i"><use href="#i-warn"/></svg><span></span></div>
           <div id="defVisual" role="tabpanel" aria-labelledby="tabVisual">
+            <div id="defIo"></div>
+            <div id="dzStatus" role="status" aria-live="polite"></div>
             <div id="defSteps"></div>
             <div class="builder-add">
-              <select class="input" id="addStepCmd" aria-label="Command for new step"><option value="">Select a command…</option></select>
+              <select class="input" id="addStepCmd" aria-label="Command for a new step at the end"><option value="">Select a command…</option></select>
               <button type="button" class="btn" id="addStepBtn"><svg class="i"><use href="#i-plus"/></svg>Add step</button>
             </div>
-            <div class="hint">Reference earlier outputs with <code>{{steps.NAME.output.field}}</code> or <code>{{stepN.output}}</code>.</div>
+            <div class="hint">Reference earlier outputs with <code>{{steps.NAME.output.field}}</code> or <code>{{stepN.output}}</code>; a field shows what it can refer to while you type. Each change is checked on the server.</div>
           </div>
           <div id="defJson" role="tabpanel" aria-labelledby="tabJson" style="display:none">
             <textarea class="input" id="jDef" spellcheck="false" aria-label="Workflow definition JSON"></textarea>
@@ -883,6 +865,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
 
   <div id="toasts" aria-live="polite" aria-atomic="false"></div>
 
+  <script src="/admin/designer.js"></script>
   <script>
   (function(){
     'use strict';
@@ -2337,7 +2320,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     let editingId=null;
     let manifests=null;       // { [command_name]: pluginMeta }
     let allCommands=[];        // string[] of all registered commands
-    let editorVisual=[];       // [{command, name?, params, extra}] (extra: other step fields, kept as-is)
+    let editorSteps=[];        // the definition's steps (the designer edits them in place)
     let editorDefExtra={};     // workflow-level fields other than steps (rollback, timeout_ms, ...), kept as-is
     let editorTab='visual';
     const DEFAULT_DEF = JSON.stringify({steps:[
@@ -2388,15 +2371,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     // edit (workflow timeout_ms, a step's parallel/timeout_ms, ...) are carried
     // over untouched so saving from the visual tab never drops them.
     function visualToJson(){
-      const steps = editorVisual.map(s=>{
-        if(s.block) return s.raw;   // blocks are edited in JSON/YAML and kept whole
-        const o={};
-        if(s.name) o.name=s.name;
-        o.command=s.command;
-        o.params=s.params||{};
-        return Object.assign(o, s.extra||{});
-      });
-      $('jDef').value = JSON.stringify(Object.assign({}, editorDefExtra, {steps}), null, 2);
+      $('jDef').value = JSON.stringify(Object.assign({}, editorDefExtra, {steps:editorSteps}), null, 2);
     }
     const splitFields = (obj, keys) => {
       const extra={}; Object.keys(obj).forEach(k=>{ if(!keys.includes(k)) extra[k]=obj[k]; }); return extra;
@@ -2458,18 +2433,14 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     }, 200); });
     function jsonToVisual(){
       const raw=$('jDef').value.trim();
-      if(!raw){ editorVisual=[]; editorDefExtra={}; setSettingsControls(null); return {ok:true}; }
+      if(!raw){ editorSteps=[]; editorDefExtra={}; if(designer) designer.load(editorSteps, editorDefExtra); setSettingsControls(null); return {ok:true}; }
       let parsed;
       try { parsed=JSON.parse(raw); } catch(e){ return {ok:false, err:'Invalid JSON: '+e.message}; }
       if(!parsed || !Array.isArray(parsed.steps)) return {ok:false, err:'Expected an object with a "steps" array.'};
       if(parsed.steps.some(s=>!s || typeof s!=='object' || Array.isArray(s))) return {ok:false, err:'Every step must be an object.'};
       editorDefExtra = splitFields(parsed, ['steps']);
-      editorVisual = parsed.steps.map(s=> isBlockItem(s) ? { block:true, raw:s, name:s.name||'' } : ({
-        name: s.name || '',
-        command: s.command || '',
-        params: (s.params && typeof s.params==='object' && !Array.isArray(s.params)) ? s.params : {},
-        extra: splitFields(s, ['name','command','params'])
-      }));
+      editorSteps = parsed.steps;
+      if(designer) designer.load(editorSteps, editorDefExtra);
       setSettingsControls(parsed);
       return {ok:true};
     }
@@ -2478,49 +2449,12 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
     const BLOCK_KEYS=['sequence','if','switch','fail','branches','foreach','while','try'];
     const isBlockItem = s => !!s && typeof s==='object' && !Array.isArray(s) && !('command' in s) && BLOCK_KEYS.some(k=>k in s);
     const blockKind = s => BLOCK_KEYS.find(k=>k in s) || '';
-    const listLen = l => Array.isArray(l) ? l.length : 0;
     // try's catch: a list, or {on: [...], steps: [...]}.
     const catchList = c => Array.isArray(c) ? c : (c && typeof c==='object' && Array.isArray(c.steps)) ? c.steps : undefined;
     // A branch: a list, or {name, steps}.
     const branchList = b => Array.isArray(b) ? b : (b && typeof b==='object' && Array.isArray(b.steps)) ? b.steps : undefined;
     const branchesOf = b => Array.isArray(b.branches) ? b.branches : [];
     const plural = (n, one, many) => `${n} ${n===1?one:(many||one+'s')}`;
-    // One line per activity, nested lists indented (read-only).
-    function blockTree(list, depth){
-      if(!Array.isArray(list) || !list.length) return '<ul class="btree"><li class="lbl">(empty)</li></ul>';
-      if(depth>6) return '<ul class="btree"><li class="lbl">…</li></ul>';
-      return '<ul class="btree">'+list.map(it=>{
-        if(!isBlockItem(it)) return `<li><span class="bk">${esc((it&&it.command)||'(no command)')}</span>${it&&it.name?` <span class="lbl">${esc(it.name)}</span>`:''}</li>`;
-        return `<li>${blockSummary(it)}${blockChildren(it, depth+1)}</li>`;
-      }).join('')+'</ul>';
-    }
-    function blockSummary(b, noName){
-      const k=blockKind(b), nm=(b.name && !noName)?` <span class="lbl">${esc(b.name)}</span>`:'';
-      if(k==='if') return `<span class="bk">if</span> <code>${esc(String(b.if))}</code>${nm}`;
-      if(k==='switch') return `<span class="bk">switch</span> <code>${esc(String(b.switch))}</code>${nm}`;
-      if(k==='fail') return `<span class="bk">fail</span> <span class="lbl">${esc(String(b.fail))}</span>`;
-      if(k==='try') return noName ? '' : `<span class="bk">try</span>${nm}`;
-      if(k==='foreach') return `<span class="bk">foreach</span> <code>${esc(String(b.foreach))}</code>${Number(b.max_parallel)>1?` <span class="lbl">${esc(String(b.max_parallel))} at once</span>`:''}${nm}`;
-      if(k==='while') return `<span class="bk">while</span> <code>${esc(String(b.while))}</code> <span class="lbl">${b.test==='after'?'tested after each iteration':'tested before each iteration'}${Number.isInteger(b.max_iterations)?`, at most ${esc(String(b.max_iterations))}`:''}</span>${nm}`;
-      if(k==='branches'){
-        const c=b.completion===undefined||b.completion==='all' ? 'all must succeed' : b.completion==='any' ? 'any one succeeds' : Number.isInteger(b.completion) ? `${b.completion} must succeed` : 'completion: '+String(b.completion);
-        return noName ? `<span class="lbl">${esc(c)}</span>` : `<span class="bk">branches</span> <span class="lbl">${esc(c)}</span>${nm}`;
-      }
-      return `<span class="bk">${esc(k)}</span>${nm}`;
-    }
-    function blockChildren(b, depth){
-      const k=blockKind(b), part=(label, list)=>`<li><span class="lbl">${esc(label)}</span>${blockTree(list, depth)}</li>`;
-      if(k==='sequence') return blockTree(b.sequence, depth);
-      if(k==='if') return '<ul class="btree">'+part('then', b.then)+(b.else!==undefined?part('else', b.else):'')+'</ul>';
-      if(k==='switch') return '<ul class="btree">'+(Array.isArray(b.cases)?b.cases:[]).map(c=>part('when '+JSON.stringify(c&&c.when), c&&c.steps)).join('')+(b.default!==undefined?part('default', b.default):'')+'</ul>';
-      if(k==='foreach' || k==='while') return blockTree(b.steps, depth);
-      if(k==='branches') return '<ul class="btree">'+branchesOf(b).map((br,j)=>part(br && !Array.isArray(br) && br.name ? 'branch '+br.name : 'branch '+(j+1), branchList(br))).join('')+'</ul>';
-      if(k==='try'){
-        const on = b.catch && !Array.isArray(b.catch) && Array.isArray(b.catch.on) ? ' on '+b.catch.on.join(', ') : '';
-        return '<ul class="btree">'+part('try', b.try)+(b.catch!==undefined?part('catch'+on, catchList(b.catch)):'')+(b.finally!==undefined?part('finally', b.finally):'')+'</ul>';
-      }
-      return '';
-    }
     // Every if / switch expression in a block's subtree.
     function blockConditions(b, depth){
       const out=[]; if(!b || typeof b!=='object' || depth>40) return out;
@@ -2536,194 +2470,37 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       if(Array.isArray(b.cases)) b.cases.forEach(c=>out.push(...blockConditions(c && c.steps, depth+1)));
       return out;
     }
-    function renderBlockCard(s, i){
-      const b=s.raw, k=blockKind(b);
-      const count = k==='if' ? plural(listLen(b.then)+listLen(b.else),'activity','activities')
-                  : k==='switch' ? plural(listLen(b.cases),'case')+(b.default!==undefined?' + default':'')
-                  : k==='sequence' ? plural(listLen(b.sequence),'activity','activities')
-                  : k==='try' ? plural(listLen(b.try)+listLen(catchList(b.catch))+listLen(b.finally),'activity','activities')
-                  : k==='branches' ? plural(branchesOf(b).length,'branch','branches')
-                  : (k==='foreach' || k==='while') ? plural(listLen(b.steps),'activity','activities') : '';
-      return `<div class="step-card block" data-step="${i}">
-        <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(k)}</span>
-          ${b.name?`<span class="muted" style="font-size:12px">${esc(b.name)}</span>`:''}
-          ${count?`<span class="tag">${esc(count)}</span>`:''}
-          ${Number(b.timeout_ms)>0?`<span class="tag" title="Block time limit (edit in JSON/YAML)">${icon('clock')}${esc(fmtMs(b.timeout_ms))}</span>`:''}
-          ${Number(b.finally_timeout_ms)>0?`<span class="tag" title="Time limit for finally (edit in JSON/YAML)">${icon('clock')}finally ${esc(fmtMs(b.finally_timeout_ms))}</span>`:''}
-          <span class="badge plain" title="Blocks are edited in the JSON or YAML tab; the visual builder keeps them as they are">edit in JSON/YAML</span>
-          <span class="sp"></span>
-          <button type="button" class="btn ghost sm icon" data-act="up" data-i="${i}" ${i===0?'disabled':''} title="Move up" aria-label="Move block ${i+1} up">${icon('up')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="down" data-i="${i}" ${i===editorVisual.length-1?'disabled':''} title="Move down" aria-label="Move block ${i+1} down">${icon('down')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="del" data-i="${i}" title="Remove block" aria-label="Remove block ${i+1}">${icon('trash')}</button>
-        </div>
-        <div class="sbd">${blockSummary(b, true)}${blockChildren(b, 1)}</div>
-      </div>`;
-    }
-
     // Renderers --------------------------------------------------------------
+    // The visual builder is the designer (GET /admin/designer.js): commands
+    // and blocks, nested, edited in place in editorSteps / editorDefExtra.
+    const designer = (typeof window.OrchaDesigner==='function') ? window.OrchaDesigner({
+      esc, icon, api, toast, confirmDialog, plural, fmtMs, isBlockItem, blockKind, catchList, branchList,
+      paramDefault, defaultParamsFor,
+      manifests: ()=>manifests, commands: ()=>allCommands,
+      currentDef: ()=>Object.assign({}, editorDefExtra, {steps:editorSteps}),
+      onChange: ()=>visualToJson()
+    }) : null;
+    if(designer) designer.mount($('defSteps'), $('defIo'), $('dzStatus'));
     function renderVisual(){
-      const host=$('defSteps');
-      if(!editorVisual.length){
-        host.innerHTML = '<div class="empty-hint">No steps yet. Pick a command below and click <strong>Add step</strong>, or switch to the JSON tab.</div>';
+      if(!designer){
+        $('defSteps').innerHTML = '<div class="alert err"><svg class="i"><use href="#i-warn"/></svg><span>The visual builder could not be loaded. Edit the definition in the JSON or YAML tab.</span></div>';
         return;
       }
-      host.innerHTML = editorVisual.map((s,i)=> s.block ? renderBlockCard(s,i) : renderStepCard(s,i)).join('');
+      designer.render();
     }
-    function renderStepCard(s, i){
-      const m = manifests && manifests[s.command];
-      const params = m && m.parameters ? m.parameters.map(p=>renderParamField(i, p, s.params[p.name])).join('') : renderRawParams(i, s.params);
-      return `<div class="step-card" data-step="${i}">
-        <div class="shd"><span class="n">${i+1}</span><span class="cmd">${esc(s.command || '(no command)')}</span>
-          ${m ? (m.description?`<span class="muted" style="font-size:12px">${esc(m.description)}</span>`:'') : '<span class="badge plain unknown" title="No manifest for this command">raw</span>'}
-          <span class="sp"></span>${stepExtraChips(s.extra)}
-          <button type="button" class="btn ghost sm icon" data-act="up" data-i="${i}" ${i===0?'disabled':''} title="Move up" aria-label="Move step ${i+1} up">${icon('up')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="down" data-i="${i}" ${i===editorVisual.length-1?'disabled':''} title="Move down" aria-label="Move step ${i+1} down">${icon('down')}</button>
-          <button type="button" class="btn ghost sm icon" data-act="del" data-i="${i}" title="Remove step" aria-label="Remove step ${i+1}">${icon('trash')}</button>
-        </div>
-        <div class="sbd">
-          <div class="param"><div class="pname">name <span class="opt">optional</span></div>
-            <div><input class="input" type="text" data-bind="name" data-i="${i}" value="${esc(s.name||'')}" placeholder="e.g. greet" />
-              <div class="pdesc">Lets later steps reference this one as <code>{{steps.${esc(s.name||'NAME')}.output}}</code>.</div></div></div>
-          ${params}
-        </div>
-      </div>`;
-    }
-    // Step-level settings the builder keeps but does not edit (edit them in JSON).
-    function stepExtraChips(extra){
-      if(!extra) return '';
-      const chips=[];
-      if(extra.parallel===true) chips.push('<span class="tag" title="Runs concurrently with the following steps (edit in JSON)">parallel</span>');
-      if(Number(extra.timeout_ms)>0) chips.push(`<span class="tag" title="Step time limit (edit in JSON)">${icon('clock')}${esc(fmtMs(extra.timeout_ms))}</span>`);
-      if(extra.retry && typeof extra.retry==='object'){
-        const n=Number.isInteger(extra.retry.max_attempts) ? extra.retry.max_attempts : 3;
-        chips.push(`<span class="tag" title="Retried on failure: the command may run up to ${esc(String(n))} times (edit in JSON)">retry ×${esc(String(n))}</span>`);
-      }
-      return chips.join('');
-    }
-    function renderParamField(i, p, value){
-      const req = p.required ? '<span class="req" title="Required">*</span>' : '';
-      const label = `<div class="pname">${esc(p.name)}${req}</div>`;
-      const desc = p.description ? `<div class="pdesc">${esc(p.description)}</div>` : '';
-      let ctrl='';
-      const v = (value===undefined) ? paramDefault(p) : value;
-      const common = `data-bind="param" data-pname="${esc(p.name)}" data-i="${i}"`;
-      if(p.type==='bool'){
-        ctrl = `<div><input type="checkbox" ${common} data-ptype="bool" ${v?'checked':''} />${desc}</div>`;
-      } else if(p.type==='int'){
-        ctrl = `<div><input class="input" type="number" ${common} data-ptype="int" value="${v===''?'':esc(String(v))}" placeholder="${esc(p.example||'')}" />${desc}</div>`;
-      } else if(p.type==='object'){
-        ctrl = `<div>${renderObjectRows(i, p.name, (v && typeof v==='object') ? v : {})}${desc}</div>`;
-      } else { // string (default)
-        ctrl = `<div><input class="input" type="text" ${common} data-ptype="string" value="${esc(v==null?'':String(v))}" placeholder="${esc(p.example||'')}" />${desc}</div>`;
-      }
-      return `<div class="param">${label}${ctrl}</div>`;
-    }
-    function renderObjectRows(i, pname, obj){
-      const entries=Object.entries(obj||{});
-      const rows = entries.map(([k,val],ri)=>`
-        <div class="kv-row" data-ri="${ri}">
-          <input class="input" type="text" data-bind="kvk" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" value="${esc(k)}" placeholder="key" />
-          <input class="input" type="text" data-bind="kvv" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" value="${esc(val==null?'':String(val))}" placeholder="value" />
-          <button type="button" class="btn ghost sm icon" data-act="kvdel" data-i="${i}" data-pname="${esc(pname)}" data-ri="${ri}" title="Remove" aria-label="Remove entry">${icon('x')}</button>
-        </div>`).join('');
-      return `<div class="kv-rows">${rows}
-        <button type="button" class="kv-add" data-act="kvadd" data-i="${i}" data-pname="${esc(pname)}">+ Add entry</button></div>`;
-    }
-    function renderRawParams(i, params){
-      // Unknown command: render a single raw-JSON textarea for params.
-      const txt = JSON.stringify(params||{}, null, 2);
-      return `<div class="param"><div class="pname">params <span class="opt">JSON</span></div>
-        <div><textarea class="input" data-bind="rawparams" data-i="${i}" spellcheck="false">${esc(txt)}</textarea></div></div>`;
-    }
-
-    // Visual-tab event handling ---------------------------------------------
-    function rerenderAndSync(){ renderVisual(); visualToJson(); }
-    // Keeps keyboard focus on the moved card (or the next one after a delete).
-    function refocus(act, i){
-      if(i<0) return;
-      const b=$('defSteps').querySelector(`button[data-act="${act}"][data-i="${i}"]`) || $('defSteps').querySelector(`.step-card[data-step="${i}"] button[data-act]:not([disabled])`);
-      if(b) b.focus();
-    }
-    // Activities inside a block (not counting the block itself).
-    function countActivities(b){
-      if(!b || typeof b!=='object') return 0;
-      const list = l => Array.isArray(l) ? l.reduce((n,x)=>n+1+(isBlockItem(x)?countActivities(x):0),0) : 0;
-      let n=list(b.sequence)+list(b.then)+list(b.else)+list(b.default)+list(b.try)+list(catchList(b.catch))+list(b.finally)+list(b.steps);
-      branchesOf(b).forEach(br=>{ n+=list(branchList(br)); });
-      if(Array.isArray(b.cases)) b.cases.forEach(c=>{ n+=list(c && c.steps); });
-      return n;
-    }
-    $('defSteps').addEventListener('input', ev=>{
-      const t=ev.target;
-      const i=parseInt(t.dataset.i,10);
-      if(isNaN(i) || !editorVisual[i]) return;
-      const bind=t.dataset.bind;
-      if(bind==='name'){ editorVisual[i].name = t.value; }
-      else if(bind==='param'){
-        const pname=t.dataset.pname, ptype=t.dataset.ptype;
-        if(ptype==='bool') editorVisual[i].params[pname] = t.checked;
-        else if(ptype==='int'){ const n=parseInt(t.value,10); editorVisual[i].params[pname] = isNaN(n) ? '' : n; }
-        else editorVisual[i].params[pname] = t.value;
-      } else if(bind==='kvk' || bind==='kvv'){
-        // Rebuild the object from the DOM rows of this parameter.
-        const pname=t.dataset.pname;
-        const rows=t.closest('.kv-rows').querySelectorAll('.kv-row');
-        const next={};
-        rows.forEach(row=>{
-          const k=row.querySelector('input[data-bind="kvk"]').value;
-          const v=row.querySelector('input[data-bind="kvv"]').value;
-          if(k!=='') next[k]=v;
-        });
-        editorVisual[i].params[pname]=next;
-      } else if(bind==='rawparams'){
-        try { editorVisual[i].params = JSON.parse(t.value || '{}'); t.classList.remove('invalid'); } catch(e){ t.classList.add('invalid'); }
-      }
-      visualToJson();
-    });
-    $('defSteps').addEventListener('click', ev=>{
-      const b=ev.target.closest('button[data-act]'); if(!b) return;
-      const i=parseInt(b.dataset.i,10); if(isNaN(i)) return;
-      const act=b.dataset.act;
-      if(act==='up' && i>0){ const t=editorVisual[i-1]; editorVisual[i-1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); refocus(i-1>0?'up':'down', i-1); }
-      else if(act==='down' && i<editorVisual.length-1){ const t=editorVisual[i+1]; editorVisual[i+1]=editorVisual[i]; editorVisual[i]=t; rerenderAndSync(); refocus(i+1<editorVisual.length-1?'down':'up', i+1); }
-      else if(act==='del'){
-        const it=editorVisual[i];
-        const remove=()=>{ editorVisual.splice(i,1); rerenderAndSync(); refocus('del', Math.min(i, editorVisual.length-1)); };
-        if(it && it.block && countActivities(it.raw)>0){
-          confirmDialog('Remove this '+blockKind(it.raw)+' block?', 'It holds '+plural(countActivities(it.raw),'activity','activities')+'. Blocks can only be built in the JSON or YAML tab; closing the editor without saving brings it back.', 'Remove block')
-            .then(ok=>{ if(ok) remove(); });
-        } else remove();
-      }
-      else if(act==='kvadd'){
-        // Objects can't hold duplicate empty keys, so at most one blank row is pending at a time.
-        const pname=b.dataset.pname;
-        const obj=editorVisual[i].params[pname] || (editorVisual[i].params[pname]={});
-        if(obj['']===undefined) obj['']='';
-        rerenderAndSync();
-        const rows=$('defSteps').querySelectorAll(`.step-card[data-step="${i}"] .kv-row input[data-bind="kvk"]`);
-        const blank=Array.from(rows).find(x=>x.value===''); if(blank) blank.focus();
-      }
-      else if(act==='kvdel'){
-        const pname=b.dataset.pname, ri=parseInt(b.dataset.ri,10);
-        const obj=editorVisual[i].params[pname]||{};
-        const keys=Object.keys(obj);
-        if(ri>=0 && ri<keys.length){ delete obj[keys[ri]]; rerenderAndSync(); }
-      }
-    });
     function addStep(){
       const cmd=$('addStepCmd').value;
       if(!cmd){ $('addStepCmd').focus(); toast('Select a command to add','err'); return; }
-      editorVisual.push({ name:'', command:cmd, params:defaultParamsFor(cmd), extra:{} });
+      if(!designer) return;
+      designer.addCommand(cmd);
       $('addStepCmd').value='';
-      rerenderAndSync();
-      const cards=$('defSteps').querySelectorAll('.step-card'); const last=cards[cards.length-1];
-      if(last){ last.scrollIntoView({block:'nearest'}); last.querySelector('input')?.focus(); }
     }
     $('addStepBtn').addEventListener('click', addStep);
 
     // Tab switching ----------------------------------------------------------
     function showDefTab(name){
       editorTab = name;
+      if(designer && name!=='visual') designer.stop();
       $('defVisual').style.display = (name==='visual') ? '' : 'none';
       $('defJson').style.display   = (name==='json')   ? '' : 'none';
       $('defYaml').style.display   = (name==='yaml')   ? '' : 'none';
@@ -2906,7 +2683,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
         }
         const jsonText=defJsonText(def);
         $('jDef').value=jsonText;
-        editorDefExtra={}; editorVisual=[];
+        editorDefExtra={}; editorSteps=[];
         setSettingsControls(def);
         if(fmt==='yaml'){
           // A bare definition keeps the file's own text (and comments) while editing.
@@ -3018,7 +2795,7 @@ inline constexpr const char kDashboardHtml[] = R"HTML(<!DOCTYPE html>
       $('jEnabled').checked = job ? !!job.enabled : true;
       $('jDef').value  = job ? JSON.stringify(job.definition, null, 2) : DEFAULT_DEF;
       $('jYaml').value = ''; yamlSync={yaml:'', json:''}; yamlSeq++; yamlStatus('', '');
-      editorDefExtra = {}; editorVisual = [];
+      editorDefExtra = {}; editorSteps = [];
       setSettingsControls(job ? job.definition : null);
       // Until the definition is loaded into the builder below, a settings
       // change could serialise stale builder state.

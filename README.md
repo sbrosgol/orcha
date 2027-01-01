@@ -737,6 +737,19 @@ YAML in these places:
   holding either a definition (`steps: ...`) or a whole job (`name`,
   `description`, `schedule_cron`, `enabled`, `definition`). Nothing is saved
   until you save the job.
+- **Visual builder (designer):** edits the whole activity tree: command steps
+  and every block (`sequence`, `if`, `switch`, `branches`, `foreach`, `while`,
+  `try`, `fail`), nested. **Add** between activities opens a toolbox (a
+  command, or a block); blocks have their settings (expression, completion,
+  `max_parallel`, `max_iterations`, `test`, catch filter, `timeout_ms`) and
+  their lists (then/else, cases, branches, body, try/catch/finally). Move
+  activities with the arrows, **Move** (then **Move here**; keyboard friendly)
+  or by dragging the grip. **Inputs and outputs** edits the workflow's
+  `inputs` and `outputs`. Each change is checked on the server: a problem is
+  shown on the activity it names. Expression and text fields offer the names
+  they can refer to (earlier steps, inputs, `loop.*`, `error.*` in a catch).
+  Fields the builder does not edit (a step's `retry`, `parallel`,
+  `timeout_ms`, unknown keys) are kept as they are.
 - **Jobs API:** `POST /api/jobs` and `PUT /api/jobs/{id}` accept YAML bodies
   sent with `Content-Type: application/yaml` (or `application/x-yaml`,
   `text/yaml`). Job fields must have the right type in any body (see
@@ -754,7 +767,12 @@ YAML in these places:
   checks of saving a job without saving or running anything: `{"valid": true,
   "activities": N}`, or `{"valid": false, "errors": [{"message": "...",
   "path": "steps[1].then[0]"}]}` (still `200`). `path` is the location the
-  error names, when it names one.
+  error names, when it names one. Both answers also carry `scopes` (what each
+  activity may refer to, linear in the definition: `activities` by location,
+  each pointing at its `list` and `index`, with `positions`, `loop`/`loops`,
+  `error`, `condition_list`; and `lists` by location with their `names`, the
+  `parent` activity and a list they `sees` whole) and `inputs` (`name`,
+  `type`, `sensitive`); the designer uses them for completions.
 
 YAML follows the 1.2 core schema. Quoted values are always strings (`'8080'`
 stays a string). Unquoted `true`/`false`, `null`/`~`, integers (including

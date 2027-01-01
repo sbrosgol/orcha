@@ -33,7 +33,7 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
 | Workflow engine | `workflow/WorkflowEngine.*`, `workflow/IWorkflowEngine.hpp`, `workflow/ExecutionContext.hpp` |
 | Circuit breakers | `core/CircuitBreaker.hpp` (one shared `CircuitBreakerRegistry`) |
 | HTTP server / routing / auth | `agent/HttpServer.*`, `agent/CommandAgent.*`, `agent/IRouteHandler.hpp`, `agent/AuthMiddleware.hpp`, `agent/routes/*` |
-| Admin dashboard | `agent/dashboard_embedded.hpp` (single raw-string page) — use the `admin-ui` skill |
+| Admin dashboard | `agent/dashboard_embedded.hpp` (single raw-string page) and the workflow designer `agent/designer_embedded.hpp` (`GET /admin/designer.js`) — use the `admin-ui` skill |
 | Run queue (async runs) | `jobs/RunQueue.*` (admission, runners, cancel, wait), `agent/routes/RunResponses.hpp` (run resource, 202/429/409 replies) |
 | Plugin uploads | `core/PluginSources.hpp` (bundled + uploaded dirs, overrides), `core/PluginPackage.*` (format/arch, SHA-256, Ed25519, never loads), `core/PluginInstaller.*` (stage, install/upgrade with rollback, crash recovery), `agent/routes/PluginUploadRoute.hpp`, `config/PluginUploadConfig.hpp`, `scripts/orcha-plugin-sign.sh` |
 | YAML definitions | `utils/YamlJson.*` (target `yaml_json`; convert + limits), `agent/HttpBody.hpp` (YAML/JSON bodies), `agent/routes/DefinitionRoute.hpp` (`POST /api/definitions/convert`) |
