@@ -25,6 +25,12 @@
             "required": false,
             "description": "Treat a non-zero exit code as a failure",
             "default": "true"
+        },
+        {
+            "name": "env",
+            "type": "object",
+            "required": false,
+            "description": "Environment variables for the command. It inherits only basics such as PATH, HOME and LANG from the server, so pass anything else here"
         }
     ]
 }

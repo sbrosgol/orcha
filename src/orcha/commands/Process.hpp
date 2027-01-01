@@ -8,8 +8,13 @@
 // child processes the shell started are terminated too. Header-only so each
 // independently built plugin can include it.
 //
+// The child does not inherit the server's environment, which holds its
+// credentials (ORCHA_ADMIN_PASSWORD, secrets.env_prefix variables, cloud
+// keys): it gets a short allowlist (see inherits_variable) plus what the
+// caller passes. That is not a sandbox: it still runs as the server's user.
+//
 // Windows has no process groups/posix_spawn; there the command runs through
-// _popen/system and cannot be cancelled.
+// _popen/system, cannot be cancelled and inherits the whole environment.
 //
 
 #pragma once
@@ -24,7 +29,10 @@
 #include <string>
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
   #define ORCHA_POPEN  _popen
@@ -60,6 +68,27 @@ namespace Orcha::Process {
         bool output_truncated = false;   ///< More than the limit was written; the rest was discarded.
     };
 
+    /// Variables set for the child, on top of (and over) the inherited ones.
+    using Environment = std::map<std::string, std::string>;
+
+    /// The server variables a child process sees: what shells and common tools
+    /// need to run, never anything that may hold a credential. An allowlist,
+    /// since a plugin cannot know which names hold secrets
+    /// (secrets.env_prefix is configurable).
+    [[nodiscard]] inline bool inherits_variable(std::string_view name) {
+        constexpr std::array<std::string_view, 12> kAllowed{
+            "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
+            "TZ", "TMPDIR", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR"};
+        return name.starts_with("LC_") || std::ranges::find(kAllowed, name) != kAllowed.end();
+    }
+
+    /// [A-Za-z_][A-Za-z0-9_]*: a name every shell can expand.
+    [[nodiscard]] inline bool valid_variable_name(std::string_view name) {
+        const auto alpha = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+        if (name.empty() || !alpha(name.front())) return false;
+        return std::ranges::all_of(name, [&](char c) { return alpha(c) || (c >= '0' && c <= '9'); });
+    }
+
     namespace detail {
         /// Append @p n bytes, keeping at most @p max in @p out (the rest is
         /// dropped and flagged, so the child keeps writing without blocking).
@@ -75,7 +104,11 @@ namespace Orcha::Process {
     inline Result run_shell(const std::string& command, bool capture,
                             const Core::ExecutionControl& /*control*/,
                             std::chrono::milliseconds /*grace*/ = std::chrono::seconds(2),
-                            std::size_t max_output = kMaxCapturedOutput) {
+                            std::size_t max_output = kMaxCapturedOutput,
+                            const Environment& extra = {}) {
+        if (!extra.empty()) {
+            throw std::runtime_error("Setting environment variables is not supported on Windows");
+        }
         Result result;
         if (capture) {
             FILE* raw = ORCHA_POPEN((command + " 2>&1").c_str(), "r");
@@ -103,6 +136,32 @@ namespace Orcha::Process {
   #else
             return environ;
   #endif
+        }
+
+        /// The child's environment as NAME=value strings: the allowed part of
+        /// the server's, then @p extra, which wins.
+        inline std::vector<std::string> child_environment(const Environment& extra) {
+            Environment vars;
+            for (char** entry = environment(); entry && *entry; ++entry) {
+                const std::string_view text(*entry);
+                const auto eq = text.find('=');
+                if (eq == std::string_view::npos || !inherits_variable(text.substr(0, eq))) continue;
+                vars.emplace(text.substr(0, eq), text.substr(eq + 1));
+            }
+            for (const auto& [name, value] : extra) {
+                // Names only in messages: a value may be a secret.
+                if (!valid_variable_name(name)) {
+                    throw std::runtime_error("Invalid environment variable name '" + name + "'");
+                }
+                if (value.find('\0') != std::string::npos) {
+                    throw std::runtime_error("Environment variable '" + name + "' contains a NUL byte");
+                }
+                vars.insert_or_assign(name, value);
+            }
+            std::vector<std::string> entries;
+            entries.reserve(vars.size());
+            for (const auto& [name, value] : vars) entries.push_back(name + "=" + value);
+            return entries;
         }
 
         inline int decode_status(int status) {
@@ -157,14 +216,22 @@ namespace Orcha::Process {
      * @param grace   Time between SIGTERM and SIGKILL when stopping.
      * @param max_output Most output kept; more is read and discarded
      *        (Result::output_truncated), so the process is never blocked.
+     * @param extra Variables for the child beyond the inherited allowlist.
      * @throws std::runtime_error if the process cannot be started.
      */
     inline Result run_shell(const std::string& command, bool capture,
                             const Core::ExecutionControl& control,
                             std::chrono::milliseconds grace = std::chrono::seconds(2),
-                            std::size_t max_output = kMaxCapturedOutput) {
+                            std::size_t max_output = kMaxCapturedOutput,
+                            const Environment& extra = {}) {
         using namespace std::chrono_literals;
         max_output = control.output_cap(max_output);   // never keep more than the step may return
+
+        auto variables = detail::child_environment(extra);
+        std::vector<char*> envp;
+        envp.reserve(variables.size() + 1);
+        for (auto& v : variables) envp.push_back(v.data());
+        envp.push_back(nullptr);
 
         detail::Pipe pipe_fds;
         detail::SpawnSetup setup;
@@ -202,7 +269,7 @@ namespace Orcha::Process {
 
         pid_t pid = -1;
         const int rc = posix_spawn(&pid, "/bin/sh", &setup.actions, &setup.attr,
-                                   argv, detail::environment());
+                                   argv, envp.data());
         if (rc != 0) {
             throw std::runtime_error(std::string("Failed to launch process: ") + std::strerror(rc));
         }
