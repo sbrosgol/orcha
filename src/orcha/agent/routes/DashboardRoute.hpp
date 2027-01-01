@@ -16,7 +16,7 @@ namespace Orcha::Agent::Routes {
      * @class DashboardRoute
      * @brief Serves the embedded admin UI (GET /admin) and its workflow
      *        designer script (GET /admin/designer.js). Neither needs auth:
-     *        they hold no data; the page signs in for /api/*.
+     *        they hold no data; the page signs in for the /api routes.
      */
     class DashboardRoute : public IRouteHandler {
     public:
