@@ -100,6 +100,11 @@ automation calling `POST /workflow`, not the admin login.
 > `shell_exec` commands no longer inherit the server's environment, only
 > basics such as `PATH` and `HOME`; pass anything else a command needs in the
 > step's `env` (see [Environment of shell commands](#environment-of-shell-commands)).
+> Their standard input is now empty (`/dev/null`) instead of the server's, also
+> when a workflow is run from the command line.
+> The job database is now readable by the server's user only (`0600`) and the
+> log by its user and group (`0640`); existing files are changed at startup. A
+> backup or log collector running as another user needs that group, or root.
 
 `POST /workflow` executes commands (including `shell_exec`), so it is
 fail-closed: it requires `Authorization: Bearer $ORCHA_SERVER_API_TOKEN`
@@ -342,7 +347,8 @@ plus what the step sets in `env`:
 Values are strings, numbers or booleans, and reach the command as data, so
 unlike text placed in `cmd` they need no escaping (quote `"$REGION"` as usual).
 On Linux the server also hides its own `/proc` entries from the commands it
-starts, which turns off its core dumps.
+starts, which turns off its core dumps. Commands get none of the server's open
+files or sockets either, and their standard input is empty.
 
 **This is not a sandbox.** Commands and plugins run as the server's user: they
 can read and write the files it can, including the job database and the server
@@ -365,6 +371,7 @@ key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_fil
 - Values are shown in clear to whoever can read the run: admins (`/api/runs`,
   the dashboard) and API-token holders for runs submitted with
   `POST /workflow`.
+- The database file is readable only by the server's user (`0600`).
 - Only those two fields are encrypted. Step outputs, errors and the job
   definition (input defaults) are stored as they are: a step that prints a
   secret stores it, and a `run_job` step's output, which includes the child's

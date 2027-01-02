@@ -14,6 +14,7 @@
 
 #include "TestFixtures.hpp"   // ORCHA_ASSERT (throws on failure, NDEBUG-proof)
 #include "../jobs/SqliteJobStore.hpp"
+#include "../utils/FileMode.hpp"
 #include "../jobs/JobService.hpp"
 #include "../jobs/RunQueue.hpp"
 #include "../jobs/RunJobCommand.hpp"
@@ -24,6 +25,8 @@
 #include "mocks/MockCommandRegistry.hpp"
 
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace Orcha::Tests {
@@ -36,6 +39,43 @@ namespace Orcha::Tests {
             R"({"steps":[{"command":"echo","params":{"message":"a"}},)"
             R"({"command":"echo","params":{"message":"{{step1.output.message}}"}}]})");
         return d;
+    }
+
+    // The database (job definitions, step outputs) was created readable by
+    // every user of the host.
+    inline void test_job_database_is_private() {
+#if !defined(_WIN32)
+        namespace fs = std::filesystem;
+        const auto dir = fs::temp_directory_path() / ("orcha-db-mode-" + Jobs::generate_id());
+        fs::create_directories(dir);
+        const auto db = (dir / "jobs.db").string();
+        const auto mode = [](const std::string& path) { return static_cast<int>(fs::status(path).permissions()); };
+        const auto check = [&] {
+            Jobs::SqliteJobStore store(db);
+            auto job = make_job("private");
+            ORCHA_ASSERT(store.create_job(job));
+            for (const char* suffix : {"", "-wal", "-shm"}) ORCHA_ASSERT_EQ(mode(db + suffix), 0600);
+        };
+        check();                                        // new
+        const auto open_up = [](const std::string& path) { fs::permissions(path, fs::perms{0644}); };
+        open_up(db);
+        for (const char* suffix : {"-wal", "-shm"}) {   // as an older version left them after a crash
+            std::ofstream(db + suffix).flush();
+            open_up(db + suffix);
+        }
+        {
+            Jobs::SqliteJobStore store(db);
+            ORCHA_ASSERT_EQ(store.list_jobs().size(), static_cast<size_t>(1));   // still opens, data intact
+            for (const char* suffix : {"", "-wal", "-shm"}) ORCHA_ASSERT_EQ(mode(db + suffix), 0600);
+        }
+        fs::permissions(db, fs::perms{0400});           // stricter: never loosened
+        ORCHA_ASSERT_FALSE(static_cast<bool>(Utils::limit_mode(db, Utils::kOwnerOnly)));
+        ORCHA_ASSERT_EQ(mode(db), 0400);
+        fs::remove_all(dir);
+        std::cout << "[PASS] test_job_database_is_private\n";
+#else
+        std::cout << "[SKIP] test_job_database_is_private\n";
+#endif
     }
 
     inline void test_job_store_crud() {
@@ -313,6 +353,7 @@ namespace Orcha::Tests {
 
     inline void run_job_store_tests() {
         std::cout << "\n-- Jobs (Phase 2) --\n";
+        test_job_database_is_private();
         test_job_store_crud();
         test_job_store_name_unique();
         test_job_store_runs();

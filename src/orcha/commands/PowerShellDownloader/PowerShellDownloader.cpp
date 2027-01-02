@@ -1,5 +1,6 @@
 #include "../../core/ICommand.hpp"
 #include "../HttpClient.hpp"
+#include "../Process.hpp"
 #include <string>
 #include <filesystem>
 #include <fstream>
@@ -67,18 +68,13 @@ public:
             // Extract and find pwsh binary
 #if defined(_WIN32)
             std::string unzip_cmd = "powershell -Command \"Expand-Archive -Path " + ps_archive + " -DestinationPath " + ps_folder + "\"";
-            int unzip_result = system(unzip_cmd.c_str());
+            int unzip_result = Orcha::Process::run_shell(unzip_cmd, true, control).exit_code;
             if (unzip_result != 0) throw std::runtime_error("Unzip failed.");
             std::string ps_path = ps_folder + "\\pwsh.exe";
 #else
-            std::string mkdir_cmd = "mkdir -p " + ps_folder;
-            system(mkdir_cmd.c_str());
-
-            const std::string untar_cmd = "tar -xzf " + ps_archive + " -C " + ps_folder;
-            std::cout << "Extracting archive with: " << untar_cmd << std::endl;
-            int untar_result = system(untar_cmd.c_str());
-            if (untar_result != 0)
-                throw std::runtime_error("Untar failed.");
+            fs::create_directories(ps_folder);
+            std::cout << "Extracting " << ps_archive << " into " << ps_folder << std::endl;
+            Orcha::Process::extract_tar_gz(ps_archive, ps_folder, control);
 
             std::string ps_path;
 
@@ -94,9 +90,8 @@ public:
             }
 
             std::cout << "Setting executable permissions on: " << ps_path << std::endl;
-            int chmod_result = system(("chmod +x \"" + ps_path + "\"").c_str());
-            if (chmod_result != 0)
-                throw std::runtime_error("chmod failed at: " + ps_path);
+            fs::permissions(ps_path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                            fs::perm_options::add);
 #endif
             std::cout << "PowerShell Core is ready at: " << ps_path << std::endl;
 

@@ -19,6 +19,10 @@
 #include <thread>
 #include <unordered_map>
 
+#if !defined(_WIN32)
+  #include <fcntl.h>
+#endif
+
 namespace Orcha::Agent {
 
     namespace beast = boost::beast;
@@ -243,6 +247,21 @@ namespace Orcha::Agent {
         bool closed_ = false;
     };
 
+    namespace {
+        /// Programs started by the server must not get its sockets: with the
+        /// listening one they could take requests, and the logins in them.
+        /// Process::run_shell passes no descriptors anyway; this covers
+        /// plugins that start processes their own way. (Asio does not set it.)
+        template <class Socket>
+        void keep_from_child_processes(Socket& socket) {
+#if !defined(_WIN32)
+            ::fcntl(socket.native_handle(), F_SETFD, FD_CLOEXEC);
+#else
+            (void)socket;
+#endif
+        }
+    } // namespace
+
     void HttpServer::Impl::accept() {
         acceptor.async_accept(
             [this](beast::error_code ec, tcp::socket socket) {
@@ -254,6 +273,7 @@ namespace Orcha::Agent {
                         logger->warn("HTTP accept failed: " + ec.message());
                     }
                 } else {
+                    keep_from_child_processes(socket);
                     std::make_shared<HttpSession>(std::move(socket), *this)->start();
                 }
                 accept();
@@ -304,6 +324,7 @@ namespace Orcha::Agent {
         }
         const tcp::endpoint endpoint(address, port);
         impl_->acceptor.open(endpoint.protocol(), ec);
+        if (!ec) keep_from_child_processes(impl_->acceptor);
         if (!ec) impl_->acceptor.set_option(net::socket_base::reuse_address(true), ec);
         if (!ec) impl_->acceptor.bind(endpoint, ec);
         if (!ec) impl_->acceptor.listen(net::socket_base::max_listen_connections, ec);
