@@ -37,6 +37,7 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
 | Run queue (async runs) | `jobs/RunQueue.*` (admission, runners, cancel, wait), `agent/routes/RunResponses.hpp` (run resource, 202/429/409 replies) |
 | Plugin uploads | `core/PluginSources.hpp` (bundled + uploaded dirs, overrides), `core/PluginPackage.*` (format/arch, SHA-256, Ed25519, never loads), `core/PluginInstaller.*` (stage, install/upgrade with rollback, crash recovery), `agent/routes/PluginUploadRoute.hpp`, `config/PluginUploadConfig.hpp`, `scripts/orcha-plugin-sign.sh` |
 | YAML definitions | `utils/YamlJson.*` (target `yaml_json`; convert + limits), `agent/HttpBody.hpp` (YAML/JSON bodies), `agent/routes/DefinitionRoute.hpp` (`POST /api/definitions/convert`) |
+| AI steps | `ai/*` (target `ai`: `AiCommand` step, `ModelClient` + one file per provider API, `OutputSchema` checker), `config/AiConfig.hpp`; spec `docs/ai-steps.md` |
 | Jobs | `jobs/JobService.hpp` (`execute` persists a run's lifecycle), `jobs/SqliteJobStore.*`, `jobs/JobScheduler.*`, `jobs/RunJobCommand.hpp` |
 | Config | `config/YamlConfiguration.*`, `config/ServerConfig.hpp`, `config/AdminConfig.hpp`, `orcha.yaml.example` |
 | Composition root | `main.cpp` (`bootstrap_services`, `run_server_mode`) |
@@ -176,6 +177,21 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   /workflow` answers 400, and `JobService::execute` fails an ad-hoc run
   that declares them (`kSecretsNeedStoredJob`); admins can read every secret
   through a job (documented).
+- **AI steps** (`ai`, spec `docs/ai-steps.md`; slice 1 done:
+  `openai_compatible`): built into the server, never a plugin, since plugins
+  get no provider keys. URLs, models and key names come only from
+  `ai.providers`. A command whose `query_extension(Core::kJsonTextParams)`
+  is non-null (`ai`) gets objects inside param text as JSON with the run's
+  secrets masked; all others keep `<non-scalar>`. Keys are read per request from the unwrapped secret
+  provider; the engine gets it wrapped in `ReservedSecretProvider`, so a
+  workflow that lists one fails. Everything sent is masked with the run's
+  secrets first, for local providers too (user decision); error text is masked
+  for the key before it is cut, and no message names an `api_key_secret` (it may
+  be the key itself). Redirects are never followed. Every answer is checked against
+  `output_schema` by Orcha (models break schemas); an answer that may be
+  incomplete never succeeds. Mistakes no argument can cure are a 400 at save
+  and submit (`Ai::definition_error` via `JobService::set_definition_check`;
+  the engine knows nothing of AI).
 - **Failure ends the run**: the first step to fail (sequential or `parallel`)
   stops the run's token, so siblings are cancelled (`Cancelled: step N failed`)
   and no further step starts. A step whose command was never invoked is
@@ -299,6 +315,8 @@ worker_threads,api_token,max_wait_ms}`, `logging.{file,level,console_output}`,
 upload.{enabled,public_keys,max_bytes,directory}}`,
 `admin.{enabled,auth_required,username,password,realm,credentials_file}`,
 `secrets.{directory,env_prefix}`,
+`ai.providers.<name>.{type,base_url,api_key_secret,models,structured_output,
+max_tokens_field}` (env: `ORCHA_AI_PROVIDERS` as one JSON object),
 `jobs.{db_path,secret_file,max_runs,scheduler_enabled,scheduler_tick_seconds}`,
 `workflow.{default_timeout_ms, max_concurrent_runs, max_queued_runs,
 max_parallel_steps, max_steps, max_step_output_bytes, max_run_output_bytes,

@@ -34,6 +34,7 @@
 
 // Config
 #include "config/YamlConfiguration.hpp"
+#include "config/AiConfig.hpp"
 #include "config/PluginUploadConfig.hpp"
 #include "config/ConfigValidator.hpp"
 
@@ -48,6 +49,7 @@
 #include "jobs/SqliteJobStore.hpp"
 #include "jobs/JobService.hpp"
 #include "jobs/RunJobCommand.hpp"
+#include "ai/AiCommand.hpp"
 #include "jobs/JobScheduler.hpp"
 #include "jobs/RunQueue.hpp"
 
@@ -187,6 +189,23 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
             engine_options.secrets = std::make_shared<Orcha::Core::ChainSecretProvider>(std::move(providers));
         }
     }
+    // AI providers read their keys from the same place; workflows may not.
+    auto ai_config = Config::AiConfig::from_config(config);
+    const auto ai_client = std::make_shared<const Ai::ModelClient>(ai_config, engine_options.secrets);
+    if (const auto keys = ai_config.key_names(); engine_options.secrets && !keys.empty()) {
+        for (const auto& [name, provider] : ai_config.providers) {
+            if (provider.api_key_secret.empty()) continue;
+            std::string problem = "was not found in secrets.directory or secrets.env_prefix";
+            try {
+                if (const auto key = engine_options.secrets->get(provider.api_key_secret); key && !key->empty()) continue;
+            } catch (const Orcha::Core::SecretReadError& ex) {
+                problem = std::string("cannot be used: ") + ex.what();
+            }
+            // Not its value: a key may have been put there by mistake.
+            logger.warn("The secret that ai.providers." + name + ".api_key_secret names " + problem);
+        }
+        engine_options.secrets = std::make_shared<Orcha::Core::ReservedSecretProvider>(engine_options.secrets, keys);
+    }
     engine_options.circuit_breakers = circuit_breakers;
     engine_options.circuit_breaker_config.failure_threshold = static_cast<size_t>(
         std::max<int64_t>(1, config.get_int("workflow.circuit_breaker.failure_threshold", 5)));
@@ -257,6 +276,21 @@ void bootstrap_services(Orcha::Core::ServiceLocator& services,
             std::make_shared<Jobs::RunJobCommand>(job_service))) {
         logger.warn("Could not register the 'run_job' command");
     }
+
+    // The built-in ai step (docs/ai-steps.md): always there, so that a server
+    // without providers says what is missing.
+    if (!registry->register_command(std::make_shared<Ai::AiCommand>(ai_client))) {
+        logger.warn("Could not register the 'ai' command");
+    }
+    const auto ai_keys = std::make_shared<const Orcha::Core::ReservedSecretProvider>(nullptr, ai_config.key_names());
+    job_service->set_definition_check([ai_keys](const Workflow::WorkflowDefinition& d) -> std::optional<std::string> {
+        for (const auto& name : d.secrets) {
+            if (ai_keys->is_reserved(name)) {
+                return "secret '" + name + "' is an API key of an AI provider (ai.providers), which workflows may not read";
+            }
+        }
+        return Ai::definition_error(d);
+    });
 }
 
 /**

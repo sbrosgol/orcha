@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "../commands/HttpClient.hpp"
 #include "../core/CommandRegistry.hpp"
 #include "../core/ExecutionControl.hpp"
 #include "../jobs/JobService.hpp"
@@ -624,6 +625,76 @@ namespace Orcha::Tests {
 #endif
     }
 
+    // A reply that keeps trickling in is still held to the deadline and the
+    // stop, and a cancel reaches an operation made of several steps.
+    inline void test_http_client_limits_reach_every_operation() {
+#if !defined(_WIN32)
+        using namespace timeouts;
+        struct Drip {   // one byte of a large body every 10 ms, for 4 s at most
+            SilentServer listener;
+            std::thread worker{[fd = listener.fd] {
+                const int conn = ::accept(fd, nullptr, nullptr);
+                if (conn < 0) return;
+#if defined(SO_NOSIGPIPE)
+                const int on = 1;
+                ::setsockopt(conn, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+                constexpr int kFlags = 0;
+#else
+                constexpr int kFlags = MSG_NOSIGNAL;
+#endif
+                const std::string head = "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n";
+                (void)::send(conn, head.data(), head.size(), kFlags);
+                for (int i = 0; i < 400 && ::send(conn, "x", 1, kFlags) == 1; ++i) std::this_thread::sleep_for(10ms);
+                ::close(conn);
+            }};
+            ~Drip() { worker.join(); }
+        };
+        const auto run = [](bool cancel) {
+            Drip server;
+            std::stop_source stop;
+            Http::Request request;
+            request.url = server.listener.url();
+            request.timeout = 10s;
+            request.stop = stop.get_token();
+            if (!cancel) request.deadline = Clock::now() + 300ms;
+            std::jthread canceller([&] { if (cancel) { std::this_thread::sleep_for(300ms); stop.request_stop(); } });
+            const auto start = Clock::now();
+            std::string how = "completed";
+            try {
+                (void)Http::perform(request);
+            } catch (const Http::Cancelled&) {
+                how = "cancelled";
+            } catch (const std::exception& ex) {
+                how = ex.what();
+            }
+            ORCHA_ASSERT(ms_since(start) < 2500);
+            return how;
+        };
+        ORCHA_ASSERT_EQ(run(true), std::string("cancelled"));
+        ORCHA_ASSERT_EQ(run(false), std::string("HTTP request timed out during read"));
+
+        // The second step starts after the first cancel().
+        boost::asio::io_context ioc;
+        boost::asio::steady_timer first(ioc), second(ioc);
+        Http::Request request;
+        request.timeout = 10s;
+        request.deadline = Clock::now() + 100ms;
+        const auto start = Clock::now();
+        bool timed_out = false;
+        try {
+            Http::detail::run_op(ioc, request, "write", [&](std::function<void(boost::beast::error_code)> complete) {
+                first.expires_after(300ms);
+                first.async_wait([&, complete](boost::beast::error_code) {
+                    second.expires_after(4s);
+                    second.async_wait([complete](boost::beast::error_code ec) { complete(ec); });
+                });
+            }, [&] { second.cancel(); });
+        } catch (const std::runtime_error&) { timed_out = true; }
+        ORCHA_ASSERT(timed_out && ms_since(start) < 2500);
+        std::cout << "[PASS] test_http_client_limits_reach_every_operation\n";
+#endif
+    }
+
     inline void run_timeout_tests() {
         std::cout << "\n-- Timeouts & Cancellation --\n";
         test_execution_control_basics();
@@ -642,6 +713,7 @@ namespace Orcha::Tests {
         test_shell_exec_timeout_kills_process_group();
         test_shell_exec_cancellation();
         test_http_request_timeouts_and_cancellation();
+        test_http_client_limits_reach_every_operation();
         test_plugin_abi_version_checked();   // last: see the ASan note inside
     }
 

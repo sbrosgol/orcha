@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <cstdint>
@@ -354,6 +355,10 @@ namespace Orcha::Workflow {
     inline constexpr size_t kMaxForeachParallel = 64;
     /// Highest "max_iterations" of a while.
     inline constexpr size_t kMaxWhileIterations = 100000;
+
+    /// Calls @p visit with every activity in @p steps, nested ones included,
+    /// each block before its contents.
+    void for_each_step(const std::vector<WorkflowStep>& steps, const std::function<void(const WorkflowStep&)>& visit);
 
     /// Strands (threads besides the one running the run) the definition can
     /// have alive at once: branches and parallel foreach iterations, multiplied

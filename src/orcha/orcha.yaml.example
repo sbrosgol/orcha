@@ -96,6 +96,23 @@ secrets:
   directory: ""                 # one file per secret, e.g. "/run/secrets" (Docker/Kubernetes)
   env_prefix: ""                # e.g. "APP_SECRET_": db_password -> APP_SECRET_DB_PASSWORD (never ORCHA_*)
 
+# AI services for the built-in `ai` step (README, "AI Steps"). Workflows pick one
+# by name; they never hold a URL or key. None are configured by default. As one
+# environment variable: ORCHA_AI_PROVIDERS='{"local": {...}}' (JSON).
+# ai:
+#   providers:
+#     local:
+#       type: openai_compatible               # the Chat Completions API
+#       base_url: "http://localhost:11434/v1" # Ollama
+#       models: ["qwen3.8:latest"]            # allowed models; the first is the default
+#     hosted:
+#       type: openai_compatible
+#       base_url: "https://api.mistral.ai/v1"
+#       api_key_secret: mistral_key           # a name in `secrets` above; workflows cannot read it
+#       models: ["<model name>"]
+#       structured_output: native             # or prompt, if the service ignores response_format
+#       max_tokens_field: max_tokens          # or max_completion_tokens
+
 jobs:
   # If this file cannot be opened the server still starts, with an in-memory
   # store (logged as an error, flagged in the dashboard and GET /api/runs).
