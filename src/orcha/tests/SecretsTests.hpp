@@ -222,6 +222,12 @@ namespace Orcha::Tests {
         ORCHA_ASSERT_EQ(rotated.step_results.at(0).output.at("got").at("t"), Json("***"));
         dir.write("db", secrets_t::kValue);
 
+        // Also as it appears inside JSON text, such as a step that prints JSON.
+        dir.write("key", "line one\nsays \"hi\"");
+        auto escaped = engine.execute(Workflow::WorkflowDefinition::from_json(
+            Json{{"secrets", {"key"}}, {"steps", Json::array({sens::spy({{"t", R"({"k":"line one\nsays \"hi\""})"}})})}}));
+        ORCHA_ASSERT_EQ(escaped.step_results.at(0).output.at("got").at("t"), Json(R"({"k":"***"})"));
+
         // Without a "secrets" key: plain text, nothing read.
         auto plain = engine.execute(Workflow::WorkflowDefinition::from_json(
             Json{{"steps", Json::array({sens::spy({{"t", "{{secrets.db}}"}})})}}));

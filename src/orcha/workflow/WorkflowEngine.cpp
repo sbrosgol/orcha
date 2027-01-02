@@ -762,6 +762,18 @@ namespace Orcha::Workflow {
         }
     } // namespace
 
+    namespace {
+        /// @p value as it stands and, if that differs, as it appears inside
+        /// serialized JSON (quotes, backslashes, control characters).
+        void add_secret_forms(std::vector<std::string>& out, const std::string& value) {
+            out.push_back(value);
+            const auto quoted = Json(value).dump(-1, ' ', false, Json::error_handler_t::replace);
+            if (quoted.size() > 2 && quoted.compare(1, quoted.size() - 2, value) != 0) {
+                out.push_back(quoted.substr(1, quoted.size() - 2));
+            }
+        }
+    } // namespace
+
     std::vector<std::string> sensitive_values(const WorkflowDefinition& definition, const Json& bound) {
         std::vector<std::string> out;
         if (!bound.is_object()) return out;
@@ -769,13 +781,7 @@ namespace Orcha::Workflow {
             if (!input.sensitive) continue;
             const auto it = bound.find(name);
             if (it == bound.end() || !it->is_string()) continue;
-            const auto& value = it->get_ref<const std::string&>();
-            out.push_back(value);
-            // As it appears inside serialized JSON (quotes, backslashes, control characters).
-            const auto quoted = it->dump(-1, ' ', false, Json::error_handler_t::replace);
-            if (quoted.size() > 2 && quoted.compare(1, quoted.size() - 2, value) != 0) {
-                out.push_back(quoted.substr(1, quoted.size() - 2));
-            }
+            add_secret_forms(out, it->get_ref<const std::string&>());
         }
         return out;
     }
@@ -1933,8 +1939,8 @@ namespace Orcha::Workflow {
                                 ": expected " + options_.secrets->describe());
                 }
                 (*values)[name] = *value;
-                own.push_back(*value);
-                secrets->push_back(std::move(*value));
+                add_secret_forms(own, *value);
+                add_secret_forms(*secrets, *value);
             }
             normalize_secrets(*secrets);
             normalize_secrets(own);
