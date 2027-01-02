@@ -415,6 +415,33 @@ namespace Orcha::Tests {
 #endif
     }
 
+    // The log was readable by every user of the host.
+    inline void test_log_file_is_not_world_readable() {
+#if !defined(_WIN32)
+        namespace fs = std::filesystem;
+        const auto dir = fs::temp_directory_path() / ("orcha-log-mode-" + Jobs::generate_id());
+        fs::create_directories(dir);
+        const auto mode = [](const fs::path& path) { return static_cast<int>(fs::status(path).permissions()); };
+        auto& logger = Utils::Logger::instance();
+
+        logger.set_log_file((dir / "new.log").string());
+        ORCHA_ASSERT_EQ(mode(dir / "new.log") & 0137, 0);   // 0640, less the umask
+
+        std::ofstream(dir / "old.log") << "kept\n";
+        fs::permissions(dir / "old.log", fs::perms{0644});
+        logger.set_log_file((dir / "old.log").string());
+        logger.set_log_file("");
+        ORCHA_ASSERT_EQ(mode(dir / "old.log"), 0640);
+        std::string line;
+        std::getline(std::ifstream(dir / "old.log") >> std::ws, line);
+        ORCHA_ASSERT_EQ(line, std::string("kept"));
+        fs::remove_all(dir);
+        std::cout << "[PASS] test_log_file_is_not_world_readable\n";
+#else
+        std::cout << "[SKIP] test_log_file_is_not_world_readable\n";
+#endif
+    }
+
     inline void run_shutdown_tests() {
         std::cout << "\n-- Shutdown & Threading --\n";
         test_http_server_serves_requests();
@@ -426,6 +453,7 @@ namespace Orcha::Tests {
         test_plugin_watcher_stops_promptly();
         test_job_scheduler_stops_promptly();
         test_parse_log_level();
+        test_log_file_is_not_world_readable();
         test_logger_concurrent_logging_and_flush();
     }
 

@@ -63,6 +63,9 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   its sockets close-on-exec for plugins that spawn on their own. Plugins must
   use `run_shell`/`extract_tar_gz`, never `system()`. Not a sandbox: steps
   still run as the server's user (next: `docs/step-isolation.md`).
+- **Server files** get their mode one by one (`utils/FileMode.hpp`: database
+  `0600`, log `0640`; the key and admin account are `0600`), never through
+  `umask()`, which steps would inherit.
 - **Plugin ABI**: every plugin expands `ORCHA_PLUGIN_ABI_EXPORT()` once.
   Changing `ICommand`'s layout (adding/reordering virtuals) requires bumping
   `kPluginAbiVersion` (currently 3) and rebuilding all plugins; the registry

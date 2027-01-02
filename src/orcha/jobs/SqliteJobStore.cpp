@@ -4,6 +4,7 @@
 
 #include "SqliteJobStore.hpp"
 #include "../core/JsonCompat.hpp"
+#include "../utils/FileMode.hpp"
 #include <sqlite3.h>
 #include <algorithm>
 #include "../workflow/IdempotencyKey.hpp"
@@ -98,6 +99,18 @@ namespace Orcha::Jobs {
         , owner_(generate_id())
         , persistent_(db_path != ":memory:" && !db_path.empty())
         , cipher_(Workflow::random_idempotency_secret()) {
+        // Job definitions and step outputs are stored as they are: only the
+        // server's user may read them. SQLite gives a new -wal and -shm the
+        // database's mode; ones left by an older version are corrected too.
+        if (persistent_) {
+            Utils::create_with_mode(db_path, Utils::kOwnerOnly);
+            for (const char* suffix : {"", "-wal", "-shm"}) {
+                if (const auto ec = Utils::limit_mode(db_path + suffix, Utils::kOwnerOnly); ec && logger_) {
+                    logger_->warn("Other users may be able to read " + db_path + suffix +
+                                  ": its permissions cannot be changed (" + ec.message() + ")");
+                }
+            }
+        }
         if (sqlite3_open(db_path.c_str(), &db_) != SQLITE_OK) {
             const std::string msg = db_ ? sqlite3_errmsg(db_) : "out of memory";
             if (db_) { sqlite3_close(db_); db_ = nullptr; }

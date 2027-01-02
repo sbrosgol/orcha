@@ -224,6 +224,7 @@ start_in "$W" ORCHA_ADMIN_PASSWORD=smoke-pw ORCHA_SECRETS_DIRECTORY=./vault ORCH
   lenv=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=10' -d '{"steps":[{"command":"shell_exec","params":{"cmd":"env; cat /proc/$PPID/environ 2>/dev/null; true"}}]}' "$URL/workflow")
   check "ad-hoc step ran" success "$(echo "$lenv" | jq_ 'd["status"]')"
   socks=$(curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=10' -d '{"steps":[{"command":"shell_exec","params":{"cmd":"lsof -nP -a -p $$ -d 3-250 | grep -cE \"TCP|orcha.log\"; true"}}]}' "$URL/workflow")
+  check "database and log not world-readable" "600 640" "$(python3 -c 'import os,sys;print(*(oct(os.stat(p).st_mode&0o777)[2:] for p in sys.argv[1:]))' "$W/orcha-jobs.db" "$W/orcha.log")"
   check "step inherits no server socket or log" 0 "$(echo "$socks" | jq_ 'd["result"][0]["output"]["output"].strip()')"
   check "step never sees the server's credentials" no "$(echo "$lenv" | grep -qE 'smoke-pw|Env1S3cretVal|ORCHA_ADMIN' && echo yes || echo no)"
   check "response never holds a secret" no "$(echo "$sres" | grep -qE 'F1leS3cretVal|Env1S3cretVal' && echo yes || echo no)"
