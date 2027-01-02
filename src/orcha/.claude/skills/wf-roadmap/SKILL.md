@@ -129,6 +129,10 @@ recorded output.
 
 ### Optional track: AI activities
 
+**Spec for AI 1 and AI 3: `docs/ai-steps.md` (accepted 2027-01-02).** Where the
+notes below differ, the spec wins: three adapters (OpenAI uses Responses), both
+steps built into the server, agent tools are saved jobs only.
+
 An AI step is an activity like any other: validated inputs and output, a
 budget, and an output recorded once and never regenerated on resume.
 
