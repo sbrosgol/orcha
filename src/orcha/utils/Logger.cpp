@@ -4,6 +4,7 @@
 //
 
 #include "Logger.hpp"
+#include "FileMode.hpp"
 #include <filesystem>
 
 namespace Orcha::Utils {
@@ -35,6 +36,11 @@ namespace Orcha::Utils {
         if (!dir.empty()) {
             std::filesystem::create_directories(dir, ec);
         }
+        // Not for every user of the host: a log can quote what steps print.
+        // The group may read it (log shippers). If the mode of an existing
+        // file cannot be changed, it is someone else's: log to it anyway.
+        create_with_mode(filename, kOwnerAndGroupRead);
+        (void)limit_mode(filename, kOwnerAndGroupRead);
         file_.open(filename, std::ios::app);
     }
 

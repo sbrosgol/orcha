@@ -1,5 +1,6 @@
 #include "../../core/ICommand.hpp"
 #include "../HttpClient.hpp"
+#include "../Process.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -124,16 +125,13 @@ public:
             const std::string unzip_cmd =
                 "powershell -Command \"Expand-Archive -Path " + archive +
                 " -DestinationPath " + out_dir + "\"";
-            if (system(unzip_cmd.c_str()) != 0) {
+            if (Orcha::Process::run_shell(unzip_cmd, true, control).exit_code != 0) {
                 throw std::runtime_error("Unzip failed.");
             }
             const std::string py_path = out_dir + "\\python.exe";
 #else
-            const std::string untar_cmd = "tar -xzf " + archive + " -C " + out_dir;
-            std::cout << "Extracting archive with: " << untar_cmd << std::endl;
-            if (system(untar_cmd.c_str()) != 0) {
-                throw std::runtime_error("Untar failed.");
-            }
+            std::cout << "Extracting " << archive << " into " << out_dir << std::endl;
+            Orcha::Process::extract_tar_gz(archive, out_dir, control);
 
             // python-build-standalone `install_only` tarballs unpack into a
             // top-level `python/` directory with bin/, lib/, include/, etc.
@@ -153,9 +151,8 @@ public:
                     "python binary not found in extracted folder: " + out_dir);
             }
             std::cout << "Setting executable permissions on: " << py_path << std::endl;
-            if (system(("chmod +x \"" + py_path + "\"").c_str()) != 0) {
-                throw std::runtime_error("chmod failed at: " + py_path);
-            }
+            fs::permissions(py_path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                            fs::perm_options::add);
 #endif
 
             std::cout << "Embedded Python is ready at: " << py_path << std::endl;

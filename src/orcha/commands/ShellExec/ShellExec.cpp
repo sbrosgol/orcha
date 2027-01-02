@@ -6,7 +6,34 @@
 #include "../Process.hpp"
 #include "core/Version.hpp"
 
+#include <chrono>
+#include <stdexcept>
 #include <string>
+
+namespace {
+
+    /// The `env` parameter: names to strings, numbers or booleans (a typed
+    /// placeholder gives those). Errors name the variable, never its value.
+    Orcha::Process::Environment read_env(const Orcha::Json& params) {
+        Orcha::Process::Environment env;
+        if (!params.contains("env")) return env;
+        const auto& object = params.at("env");
+        if (!object.is_object()) {
+            throw std::runtime_error("'env' must be an object of variable names to values");
+        }
+        for (const auto& [name, value] : object.items()) {
+            if (value.is_string()) {
+                env[name] = value.get<std::string>();
+            } else if (value.is_number() || value.is_boolean()) {
+                env[name] = value.dump();
+            } else {
+                throw std::runtime_error("'env." + name + "' must be a string, number or boolean");
+            }
+        }
+        return env;
+    }
+
+} // namespace
 
 class ShellExec final : public Orcha::Core::ICommand {
 public:
@@ -33,7 +60,9 @@ public:
                 : true;
 
             // On timeout/cancellation the process group is terminated.
-            const auto run = Orcha::Process::run_shell(cmd, capture_output, control);
+            const auto run = Orcha::Process::run_shell(
+                cmd, capture_output, control, std::chrono::seconds(2),
+                Orcha::Process::kMaxCapturedOutput, read_env(params));
 
             if (run.timed_out || run.cancelled) {
                 result["success"]   = false;
@@ -100,6 +129,14 @@ public:
         chk_p.description = "Treat a non-zero exit code as a failure";
         chk_p.default_value = "true";
         meta.parameters.push_back(chk_p);
+
+        Orcha::Core::CommandParameter env_p;
+        env_p.name = "env";
+        env_p.type = "object";
+        env_p.required = false;
+        env_p.description = "Environment variables for the command. It inherits only basics such as "
+                            "PATH, HOME and LANG from the server, so pass anything else here";
+        meta.parameters.push_back(env_p);
 
         return meta;
     }

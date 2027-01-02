@@ -15,8 +15,11 @@
 #include "../jobs/SqliteJobStore.hpp"
 #include "../workflow/WorkflowEngine.hpp"
 
+#include "../commands/Process.hpp"
 #include "Assertions.hpp"
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <iostream>
 #include <stop_token>
@@ -26,8 +29,10 @@
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <csignal>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -396,6 +401,124 @@ namespace Orcha::Tests {
 #endif
     }
 
+    // The command used to inherit the server's whole environment, so any step
+    // could print ORCHA_ADMIN_PASSWORD or a secrets.env_prefix variable.
+    inline void test_shell_exec_does_not_leak_server_environment() {
+#if defined(ORCHA_TEST_SHELLEXEC_PATH) && !defined(_WIN32)
+        using namespace timeouts;
+        struct Var {
+            const char* name;
+            Var(const char* n, const char* value) : name(n) { ::setenv(n, value, 1); }
+            ~Var() { ::unsetenv(name); }
+        };
+        const Var password("ORCHA_ADMIN_PASSWORD", "leak-admin");
+        const Var secret("MYAPP_DB_PASSWORD", "leak-secret");   // any secrets.env_prefix
+        const Var locale("LC_STEP_TEST", "kept");
+
+        Core::CommandRegistry registry;
+        auto shell = load_plugin(registry, ORCHA_TEST_SHELLEXEC_PATH, "shell_exec");
+        const auto run = [&](const Json& params) { return shell->execute_with_control(params, {}); };
+
+        const auto seen = run(Json{{"cmd", "env"}})["output"].get<std::string>();
+        ORCHA_ASSERT(seen.find("leak-") == std::string::npos);
+        ORCHA_ASSERT(seen.find("ORCHA_") == std::string::npos);
+        ORCHA_ASSERT(seen.find("LC_STEP_TEST=kept") != std::string::npos);
+        ORCHA_ASSERT(seen.find("PATH=") != std::string::npos);
+
+        // `env` passes values explicitly; they win over inherited ones and are
+        // data, not shell text.
+        const auto passed = run(Json{{"cmd", "printf '%s|%s|%s|%s' \"$A\" \"$N\" \"$B\" \"$LC_STEP_TEST\""},
+                                     {"env", {{"A", "x; echo $(id) \"q\""}, {"N", 5}, {"B", true}, {"LC_STEP_TEST", "mine"}}}});
+        ORCHA_ASSERT_EQ(passed["output"].get<std::string>(), std::string("x; echo $(id) \"q\"|5|true|mine"));
+
+        // Refused before anything runs; messages never hold a value.
+        const auto refused = [&](const Json& env, const std::string& message) {
+            const auto out = run(Json{{"cmd", "echo ran"}, {"env", env}});
+            ORCHA_ASSERT_FALSE(out["success"].get<bool>());
+            ORCHA_ASSERT_EQ(out["error"].get<std::string>(), message);
+            ORCHA_ASSERT_FALSE(out.contains("output"));
+        };
+        refused(Json("A=1"), "'env' must be an object of variable names to values");
+        refused(Json{{"A", Json::array({"v"})}}, "'env.A' must be a string, number or boolean");
+        refused(Json{{"A=B", "v"}}, "Invalid environment variable name 'A=B'");
+        refused(Json{{"A", std::string("v\0w", 3)}}, "Environment variable 'A' contains a NUL byte");
+        std::cout << "[PASS] test_shell_exec_does_not_leak_server_environment\n";
+#else
+        std::cout << "[SKIP] test_shell_exec_does_not_leak_server_environment\n";
+#endif
+    }
+
+    // A command used to inherit every descriptor of the server that was not
+    // close-on-exec (its listening socket, client connections, the log file)
+    // and the server's stdin.
+    inline void test_processes_inherit_no_descriptors() {
+#if !defined(_WIN32)
+        using namespace timeouts;
+        struct Fd {
+            int fd;
+            ~Fd() { if (fd >= 0) ::close(fd); }
+        };
+        int ends[2];
+        ORCHA_ASSERT(::pipe(ends) == 0);
+        const Fd read_end{ends[0]}, write_end{ends[1]};
+        ORCHA_ASSERT(::write(write_end.fd, "server-input", 12) == 12);
+        ORCHA_ASSERT((::fcntl(read_end.fd, F_GETFD) & FD_CLOEXEC) == 0);
+
+        const std::string open = "[ -e /dev/fd/" + std::to_string(read_end.fd) + " ]";
+        ORCHA_ASSERT_EQ(std::system(open.c_str()), 0);   // the check sees an inherited one
+        for (const bool capture : {true, false}) {
+            ORCHA_ASSERT_EQ(Process::run_shell(open, capture, {}).exit_code, 1);
+            // Its own stdout and stderr still work.
+            ORCHA_ASSERT_EQ(Process::run_shell("[ -e /dev/fd/1 ] && [ -e /dev/fd/2 ]", capture, {}).exit_code, 0);
+        }
+
+        // stdin is /dev/null even when the server's has data.
+        const Fd saved{::dup(STDIN_FILENO)};
+        ORCHA_ASSERT(::dup2(read_end.fd, STDIN_FILENO) == STDIN_FILENO);
+        const auto input = Process::run_shell("cat; echo end", true, {}, 2s);
+        if (saved.fd >= 0) ::dup2(saved.fd, STDIN_FILENO); else ::close(STDIN_FILENO);
+        ORCHA_ASSERT_EQ(input.output, std::string("end\n"));
+        std::cout << "[PASS] test_processes_inherit_no_descriptors\n";
+#else
+        std::cout << "[SKIP] test_processes_inherit_no_descriptors\n";
+#endif
+    }
+
+    // The downloaders extracted with system(): the whole environment, every
+    // descriptor, and no way to stop it.
+    inline void test_extract_tar_gz() {
+#if !defined(_WIN32)
+        using namespace timeouts;
+        namespace fs = std::filesystem;
+        const auto dir = fs::temp_directory_path() / ("orcha-tar-" + std::to_string(::getpid()));
+        fs::create_directories(dir / "in");
+        fs::create_directories(dir / "out");
+        const auto archive = (dir / "a.tar.gz").string();
+        ORCHA_ASSERT_EQ(Process::run_shell("cd '" + dir.string() + "' && echo hi > in/f && tar -czf a.tar.gz in",
+                                           true, {}).exit_code, 0);
+        Process::extract_tar_gz(archive, (dir / "out").string(), {});
+        ORCHA_ASSERT(fs::exists(dir / "out" / "in" / "f"));
+
+        const auto fails_with = [&](const std::string& path, const Core::ExecutionControl& control) {
+            try {
+                Process::extract_tar_gz(path, (dir / "out").string(), control);
+            } catch (const std::runtime_error& ex) {
+                return std::string(ex.what());
+            }
+            return std::string("no error");
+        };
+        ORCHA_ASSERT_EQ(fails_with((dir / "missing").string(), {}), std::string("Untar failed."));
+        ORCHA_ASSERT(::mkfifo((dir / "fifo").c_str(), 0600) == 0);   // tar blocks on it
+        ORCHA_ASSERT_EQ(fails_with((dir / "fifo").string(),
+                                   Core::ExecutionControl(std::stop_token{}, Clock::now() + 200ms)),
+                        "Timed out while extracting " + (dir / "fifo").string());
+        fs::remove_all(dir);
+        std::cout << "[PASS] test_extract_tar_gz\n";
+#else
+        std::cout << "[SKIP] test_extract_tar_gz\n";
+#endif
+    }
+
     inline void test_shell_exec_timeout_kills_process_group() {
 #if defined(ORCHA_TEST_SHELLEXEC_PATH) && !defined(_WIN32)
         using namespace timeouts;
@@ -513,6 +636,9 @@ namespace Orcha::Tests {
         test_cancel_reaches_parallel_steps();
         test_cancel_reaches_nested_run_job();
         test_shell_exec_basic();
+        test_shell_exec_does_not_leak_server_environment();
+        test_processes_inherit_no_descriptors();
+        test_extract_tar_gz();
         test_shell_exec_timeout_kills_process_group();
         test_shell_exec_cancellation();
         test_http_request_timeouts_and_cancellation();

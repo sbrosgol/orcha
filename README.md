@@ -97,6 +97,32 @@ automation calling `POST /workflow`, not the admin login.
 > A plugin's command must now be named like the plugin (its manifest `name`,
 > else its library file name): a plugin, bundled or uploaded, whose command
 > name differs no longer loads, and the log says which name to use.
+> `shell_exec` commands no longer inherit the server's environment, only
+> basics such as `PATH` and `HOME`; pass anything else a command needs in the
+> step's `env` (see [Environment of shell commands](#environment-of-shell-commands)).
+> Their standard input is now empty (`/dev/null`) instead of the server's, also
+> when a workflow is run from the command line.
+> The job database is now readable by the server's user only (`0600`) and the
+> log by its user and group (`0640`); existing files are changed at startup. A
+> backup or log collector running as another user needs that group, or root.
+>
+> **Change your credentials after this upgrade.** Before it, any `shell_exec`
+> step, including one submitted with only the API token, could read the
+> server's environment, and any user of the host could read the job database
+> and the log. Once the new version is running, change:
+>
+> - the admin password and API token, if set through `ORCHA_ADMIN_PASSWORD` and
+>   `ORCHA_SERVER_API_TOKEN`;
+> - workflow secrets supplied through `secrets.env_prefix`;
+> - any other credential in the server's environment, such as cloud keys.
+>
+> Steps can still read the server's files (see "This is not a sandbox" below):
+> those in `secrets.directory`, `orcha.yaml` and the admin account file, which
+> holds a password hash. If you do not trust everyone who could run steps,
+> change those credentials too. Replacing the server secret
+> (`<jobs.db_path>.key`) makes the stored inputs and outputs of past runs
+> unreadable, so do that only if you suspect misuse. Values that a step printed
+> can remain in the run history, the logs and backups.
 
 `POST /workflow` executes commands (including `shell_exec`), so it is
 fail-closed: it requires `Authorization: Bearer $ORCHA_SERVER_API_TOKEN`
@@ -282,7 +308,9 @@ params (job definition shown):
 secrets: [db_password]
 steps:
   - command: shell_exec
-    params: {cmd: "pg_dump postgres://app:{{secrets.db_password}}@db/app > dump.sql"}
+    params:
+      cmd: "pg_dump -h db -U app app > dump.sql"
+      env: {PGPASSWORD: "{{secrets.db_password}}"}
 ```
 
 - Names match `[A-Za-z_][A-Za-z0-9_.-]*` (a plain file name). A file's single
@@ -307,8 +335,8 @@ steps:
   versions.
 - Masking hides exact values of 4 bytes or more. A step that transforms a
   value (base64, reversed, split) can still reveal it, and a value pasted
-  into `shell_exec` text is shell syntax: quote it, or prefer a plugin that
-  reads `IStepHost::secret()`.
+  into `shell_exec` text is shell syntax: pass it in `env` instead, or prefer
+  a plugin that reads `IStepHost::secret()`.
 - Only stored jobs may declare `secrets`: `POST /workflow` answers 400 for a
   definition with the key, so holders of `server.api_token` cannot use them.
   Jobs are saved by admins (`/api/jobs`), and a job can run another with
@@ -318,6 +346,33 @@ steps:
   stored and shown, not from admins. Put in `secrets.*` only what they may
   use. The CLI (`orcha workflow.yaml`) runs on the server's own files and
   may use them.
+
+#### Environment of shell commands
+
+A `shell_exec` command does not inherit the server's environment, which holds
+its credentials (the admin password, the API token, `secrets.env_prefix`
+variables). It gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+`LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `TERM`, `SSL_CERT_FILE` and `SSL_CERT_DIR`,
+plus what the step sets in `env`:
+
+```yaml
+- command: shell_exec
+  params:
+    cmd: 'deploy --region "$REGION"'
+    env: {REGION: "{{inputs.region}}", JAVA_HOME: /opt/java}
+```
+
+Values are strings, numbers or booleans, and reach the command as data, so
+unlike text placed in `cmd` they need no escaping (quote `"$REGION"` as usual).
+On Linux the server also hides its own `/proc` entries from the commands it
+starts, which turns off its core dumps. Commands get none of the server's open
+files or sockets either, and their standard input is empty.
+
+**This is not a sandbox.** Commands and plugins run as the server's user: they
+can read and write the files it can, including the job database and the server
+secret. Give `server.api_token` only to people you would give a shell on the
+server. On Windows, commands still inherit the whole environment and `env` is
+not supported.
 
 Run arguments and outputs often hold secrets, so the run's `inputs` and
 `outputs` are **encrypted at rest** in the job database (AES-256-GCM, with a
@@ -334,6 +389,7 @@ key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_fil
 - Values are shown in clear to whoever can read the run: admins (`/api/runs`,
   the dashboard) and API-token holders for runs submitted with
   `POST /workflow`.
+- The database file is readable only by the server's user (`0600`).
 - Only those two fields are encrypted. Step outputs, errors and the job
   definition (input defaults) are stored as they are: a step that prints a
   secret stores it, and a `run_job` step's output, which includes the child's
@@ -345,7 +401,7 @@ key derived from the server secret (`<jobs.db_path>.key` unless `jobs.secret_fil
   otherwise stores no arguments.
 
 Arguments are substituted verbatim: in a `shell_exec` command line they are
-shell text, so treat them like any other untrusted input.
+shell text, so pass untrusted ones in the step's `env` instead.
 
 Run history keeps the last `jobs.max_runs` finished runs (default 10000,
 `0` = unlimited); older ones are pruned automatically.

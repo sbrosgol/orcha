@@ -4,7 +4,9 @@
 //
 
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <stop_token>
@@ -54,6 +56,10 @@
 
 // Version
 #include "core/Version.hpp"
+
+#if defined(__linux__)
+  #include <sys/prctl.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -515,8 +521,25 @@ int run_server_mode(Orcha::Core::ServiceLocator& services,
     return 0;
 }
 
+/**
+ * @brief Keep this process's environment and memory from the programs its
+ *        steps start: they run as the same user, so on Linux they could read
+ *        /proc/<pid>/environ (admin password, API token, env secrets) or
+ *        attach to it. Also turns off core dumps, which would hold the same.
+ */
+void hide_process_from_steps() {
+#if defined(__linux__)
+    if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+        std::cerr << "[Orcha] Warning: could not hide the server process from workflow steps: "
+                  << std::strerror(errno) << "\n";
+    }
+#endif
+}
+
 auto main(int argc, char* argv[]) -> int {
     using namespace Orcha;
+
+    hide_process_from_steps();
 
     // Load configuration
     auto config = Config::YamlConfiguration::create_default();
