@@ -57,8 +57,12 @@ saved jobs with cron scheduling (SQLite). The repo root holds `Dockerfile`,
   that may hold a credential, and never spawn with `environ`. `main` is
   non-dumpable on Linux so steps can't read `/proc/<pid>/environ`; for the
   same reason the image makes `tini` unreadable and starts it through `sh`
-  (the trick fails when the container runtime starts it). Not a sandbox:
-  steps still run as the server's user.
+  (the trick fails when the container runtime starts it). Nor do they inherit
+  its descriptors (a step could accept requests on the listening socket):
+  `run_shell` passes only 0-2 with stdin on `/dev/null`, and `HttpServer` marks
+  its sockets close-on-exec for plugins that spawn on their own. Plugins must
+  use `run_shell`/`extract_tar_gz`, never `system()`. Not a sandbox: steps
+  still run as the server's user (next: `docs/step-isolation.md`).
 - **Plugin ABI**: every plugin expands `ORCHA_PLUGIN_ABI_EXPORT()` once.
   Changing `ICommand`'s layout (adding/reordering virtuals) requires bumping
   `kPluginAbiVersion` (currently 3) and rebuilding all plugins; the registry

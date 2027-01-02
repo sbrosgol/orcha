@@ -11,7 +11,9 @@
 // The child does not inherit the server's environment, which holds its
 // credentials (ORCHA_ADMIN_PASSWORD, secrets.env_prefix variables, cloud
 // keys): it gets a short allowlist (see inherits_variable) plus what the
-// caller passes. That is not a sandbox: it still runs as the server's user.
+// caller passes. Nor does it get the server's open descriptors (its listening
+// socket, client connections, log file): only 0-2, with stdin on /dev/null.
+// That is not a sandbox: it still runs as the server's user.
 //
 // Windows has no process groups/posix_spawn; there the command runs through
 // _popen/system, cannot be cancelled and inherits the whole environment.
@@ -29,8 +31,10 @@
 #include <string>
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -170,6 +174,26 @@ namespace Orcha::Process {
             return -1;
         }
 
+        /// Keep every descriptor above 2 from the child, whoever opened it and
+        /// with or without close-on-exec. Call last: on Linux it closes them
+        /// in the child, after the other actions ran.
+        inline void close_other_descriptors(posix_spawn_file_actions_t& actions) {
+  #if defined(__APPLE__)
+            (void)actions;   // POSIX_SPAWN_CLOEXEC_DEFAULT, see run_shell
+  #elif defined(__GLIBC__) && __GLIBC_PREREQ(2, 34) && !defined(ORCHA_TEST_CLOEXEC_FALLBACK)
+            posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
+  #else
+            // Mark them instead. One opened by another thread between here and
+            // the spawn can slip through unless it was opened close-on-exec.
+            (void)actions;
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it("/dev/fd", ec), end; !ec && it != end; it.increment(ec)) {
+                const int fd = std::atoi(it->path().filename().c_str());
+                if (fd > STDERR_FILENO) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+            }
+  #endif
+        }
+
         /// Owns a pipe's file descriptors.
         struct Pipe {
             int read_fd = -1;
@@ -211,7 +235,8 @@ namespace Orcha::Process {
     } // namespace detail
 
     /**
-     * @brief Run `/bin/sh -c command`, honouring @p control.
+     * @brief Run `/bin/sh -c command`, honouring @p control. Its stdin is
+     *        /dev/null and it inherits no other descriptor of the server.
      * @param capture Merge stdout/stderr into Result::output (else inherited).
      * @param grace   Time between SIGTERM and SIGKILL when stopping.
      * @param max_output Most output kept; more is read and discarded
@@ -245,9 +270,17 @@ namespace Orcha::Process {
             pipe_fds.write_fd = fds[1];
             posix_spawn_file_actions_adddup2(&setup.actions, pipe_fds.write_fd, STDOUT_FILENO);
             posix_spawn_file_actions_adddup2(&setup.actions, pipe_fds.write_fd, STDERR_FILENO);
-            posix_spawn_file_actions_addclose(&setup.actions, pipe_fds.read_fd);
-            posix_spawn_file_actions_addclose(&setup.actions, pipe_fds.write_fd);
         }
+  #if defined(__APPLE__)
+        else {
+            for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+                if (::fcntl(fd, F_GETFD) != -1) posix_spawn_file_actions_addinherit_np(&setup.actions, fd);
+            }
+        }
+  #endif
+        // After the dup2s: the pipe itself may be descriptor 0.
+        posix_spawn_file_actions_addopen(&setup.actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        detail::close_other_descriptors(setup.actions);
 
         // Own process group (so the whole tree can be signalled), default
         // signal dispositions and an empty mask regardless of the host's.
@@ -259,8 +292,11 @@ namespace Orcha::Process {
         posix_spawnattr_setsigdefault(&setup.attr, &defaults);
         posix_spawnattr_setsigmask(&setup.attr, &empty_mask);
         posix_spawnattr_setpgroup(&setup.attr, 0);
-        posix_spawnattr_setflags(&setup.attr,
-            POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+        short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+  #if defined(__APPLE__)
+        flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;   // only descriptors the actions set up
+  #endif
+        posix_spawnattr_setflags(&setup.attr, flags);
 
         std::string shell = "/bin/sh";
         std::string dash_c = "-c";
@@ -327,5 +363,19 @@ namespace Orcha::Process {
     }
 
 #endif
+
+    /**
+     * @brief Extract a .tar.gz into the existing directory @p directory.
+     *        Both are file names chosen by the plugin, not workflow input:
+     *        they go into the command line as they are.
+     * @throws std::runtime_error if it fails or @p control asks to stop.
+     */
+    inline void extract_tar_gz(const std::string& archive, const std::string& directory,
+                               const Core::ExecutionControl& control) {
+        const auto run = run_shell("tar -xzf \"" + archive + "\" -C \"" + directory + "\"", true, control);
+        if (run.timed_out) throw std::runtime_error("Timed out while extracting " + archive);
+        if (run.cancelled) throw std::runtime_error("Cancelled while extracting " + archive);
+        if (run.exit_code != 0) throw std::runtime_error("Untar failed.");
+    }
 
 } // namespace Orcha::Process

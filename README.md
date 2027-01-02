@@ -100,6 +100,8 @@ automation calling `POST /workflow`, not the admin login.
 > `shell_exec` commands no longer inherit the server's environment, only
 > basics such as `PATH` and `HOME`; pass anything else a command needs in the
 > step's `env` (see [Environment of shell commands](#environment-of-shell-commands)).
+> Their standard input is now empty (`/dev/null`) instead of the server's, also
+> when a workflow is run from the command line.
 
 `POST /workflow` executes commands (including `shell_exec`), so it is
 fail-closed: it requires `Authorization: Bearer $ORCHA_SERVER_API_TOKEN`
@@ -342,7 +344,8 @@ plus what the step sets in `env`:
 Values are strings, numbers or booleans, and reach the command as data, so
 unlike text placed in `cmd` they need no escaping (quote `"$REGION"` as usual).
 On Linux the server also hides its own `/proc` entries from the commands it
-starts, which turns off its core dumps.
+starts, which turns off its core dumps. Commands get none of the server's open
+files or sockets either, and their standard input is empty.
 
 **This is not a sandbox.** Commands and plugins run as the server's user: they
 can read and write the files it can, including the job database and the server
