@@ -289,6 +289,12 @@ namespace Orcha::Core {
         }
     };
 
+    /// query_extension() id of a command whose params are text for a reader:
+    /// an object or list that a placeholder puts inside a string becomes JSON,
+    /// with the run's secrets masked, rather than "<non-scalar>". Any non-null
+    /// answer turns it on; the pointer is not used.
+    inline constexpr std::string_view kJsonTextParams = "orcha.params.json_text/1";
+
     /**
      * @brief Plugin ABI version.
      *

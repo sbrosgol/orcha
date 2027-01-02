@@ -116,7 +116,8 @@ namespace Orcha::Workflow {
         const Lookup& lookup,
         const Orcha::Json& inputs,
         bool typed_steps,
-        const Orcha::Json& secrets) {
+        const Orcha::Json& secrets,
+        bool json_text) {
 
         if (input.is_string()) {
             const auto& str = input.get_ref<const std::string&>();
@@ -143,13 +144,13 @@ namespace Orcha::Workflow {
                     return source ? navigate_output(source->output, whole[3].str()) : Orcha::Json(nullptr);
                 }
             }
-            return resolve_string(str, lookup, inputs, secrets);
+            return resolve_string(str, lookup, inputs, secrets, json_text);
         }
 
         if (input.is_object()) {
             Orcha::Json out = Orcha::Json::object();
             for (const auto& [key, value] : input.items()) {
-                out[key] = resolve(value, lookup, inputs, typed_steps, secrets);
+                out[key] = resolve(value, lookup, inputs, typed_steps, secrets, json_text);
             }
             return out;
         }
@@ -157,7 +158,7 @@ namespace Orcha::Workflow {
         if (input.is_array()) {
             Orcha::Json out = Orcha::Json::array();
             for (const auto& elem : input) {
-                out.push_back(resolve(elem, lookup, inputs, typed_steps, secrets));
+                out.push_back(resolve(elem, lookup, inputs, typed_steps, secrets, json_text));
             }
             return out;
         }
@@ -307,7 +308,17 @@ namespace Orcha::Workflow {
         const std::string& input,
         const Lookup& lookup,
         const Orcha::Json& inputs,
-        const Orcha::Json& secrets) {
+        const Orcha::Json& secrets,
+        bool json_text) {
+
+        const auto as_text = [json_text](const Orcha::Json& value) {
+            if (!json_text || !(value.is_structured() || value.is_number())) return json_value_to_string(value);
+            // Masked before it is serialized: text inside it that is JSON
+            // itself gets escaped twice, and would no longer match.
+            auto shown = value;
+            mask_secrets(shown, ExecutionContext::secrets());
+            return shown.dump(-1, ' ', false, Orcha::Json::error_handler_t::replace);
+        };
 
         // Single left-to-right pass over the ORIGINAL input. Substituted text
         // is never re-scanned, so a step output that itself contains
@@ -326,7 +337,7 @@ namespace Orcha::Workflow {
             if (match[8].matched || match[10].matched) {
                 // Only inside such a loop (checked when the definition is read).
                 if (auto v = loop_value(match, lookup)) {
-                    result += v->is_number() ? v->dump() : json_value_to_string(*v);
+                    result += v->is_number() ? v->dump() : as_text(*v);
                 } else {
                     result += match.str(0);
                 }
@@ -353,7 +364,7 @@ namespace Orcha::Workflow {
                 } else {
                     const auto value = navigate_output(inputs, "." + match[4].str() + match[5].str());
                     // Exact numbers (0.1, not 0.100000); no overflow for large ones.
-                    result += value.is_number() ? value.dump() : json_value_to_string(value);
+                    result += value.is_number() ? value.dump() : as_text(value);
                 }
                 continue;
             }
@@ -367,7 +378,7 @@ namespace Orcha::Workflow {
             }
 
             if (source) {
-                result += json_value_to_string(navigate_output(source->output, field_path));
+                result += as_text(navigate_output(source->output, field_path));
             }
         }
         result.append(input, copied_up_to);
@@ -1382,6 +1393,19 @@ namespace Orcha::Workflow {
             return most;
         }
     } // namespace
+
+    void for_each_step(const std::vector<WorkflowStep>& steps, const std::function<void(const WorkflowStep&)>& visit) {
+        for (const auto& s : steps) {
+            visit(s);
+            for_each_step(s.body, visit);
+            for_each_step(s.else_body, visit);
+            for (const auto& c : s.cases) for_each_step(c.steps, visit);
+            if (s.default_body) for_each_step(*s.default_body, visit);
+            if (s.catch_body) for_each_step(*s.catch_body, visit);
+            if (s.finally_body) for_each_step(*s.finally_body, visit);
+            for (const auto& b : s.branches) for_each_step(b.steps, visit);
+        }
+    }
 
     size_t max_strands(const std::vector<WorkflowStep>& steps) { return list_strands(steps); }
     size_t max_while_activities(const std::vector<WorkflowStep>& steps) { return while_cost(steps); }
@@ -2533,10 +2557,12 @@ namespace Orcha::Workflow {
                     }
                     if (bad_reference) throw std::invalid_argument(*bad_reference);
                     if (!resolved_params) {
+                        const auto command = registry_->get_command(step.command_name);
+                        const bool json_text = command && command->query_extension(Core::kJsonTextParams) != nullptr;
                         std::lock_guard lock(results_mutex);
                         const auto lookup = lookup_for(l, i);
                         resolved_params = PlaceholderResolver::resolve(step.params, lookup, inputs,
-                                                                       false, secrets_json);
+                                                                       false, secrets_json, json_text);
                         // run_job "arguments" feed typed inputs: there a
                         // whole-value step placeholder keeps its type (a new
                         // param, so no existing definition changes; user decision).

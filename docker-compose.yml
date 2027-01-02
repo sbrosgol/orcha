@@ -23,6 +23,8 @@ services:
       # Required to use POST /workflow from outside the container
       # (send `Authorization: Bearer <token>`). Unset => /workflow returns 503.
       ORCHA_SERVER_API_TOKEN:
+      # AI services for `ai` steps, as JSON (README, "AI Steps").
+      ORCHA_AI_PROVIDERS:
       ORCHA_JOBS_DB_PATH: /app/data/orcha-jobs.db
       ORCHA_LOGGING_FILE: /app/logs/orcha.log
     volumes:

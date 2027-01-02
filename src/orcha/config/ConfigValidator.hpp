@@ -5,6 +5,7 @@
 #pragma once
 
 #include "AdminConfig.hpp"
+#include "AiConfig.hpp"
 #include "PluginUploadConfig.hpp"
 #include "ServerConfig.hpp"
 #include "../core/PluginSources.hpp"
@@ -106,6 +107,7 @@ namespace Orcha::Config {
             validate_plugin_upload_config(config, result);
             validate_logging_config(config, result);
             validate_workflow_config(config, result);
+            validate_ai_config(config, result);
 
             // Run custom validators
             for (const auto& validator : custom_validators_) {
@@ -251,6 +253,18 @@ namespace Orcha::Config {
                 result.add_warning("plugins.upload.public_keys",
                     "No signing keys: uploads stay disabled",
                     "Create one with scripts/orcha-plugin-sign.sh keygen");
+            }
+        }
+
+        static void validate_ai_config(const IConfiguration& config, ValidationResult& result) {
+            const auto ai = AiConfig::from_config(config);
+            for (const auto& e : ai.errors) {
+                result.add_error(e.key, e.message, "See ai.providers in orcha.yaml.example");
+            }
+            if (!ai.key_names().empty() && config.get_string("secrets.directory", "").empty() &&
+                config.get_string("secrets.env_prefix", "").empty()) {
+                result.add_warning("ai.providers", "Names an api_key_secret, but no secrets source is configured",
+                                   "Set secrets.directory or secrets.env_prefix");
             }
         }
 

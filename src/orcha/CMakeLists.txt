@@ -120,6 +120,20 @@ add_library(jobs STATIC
 target_link_libraries(jobs PUBLIC core workflow logger
         unofficial::sqlite3::sqlite3 PRIVATE OpenSSL::Crypto)
 
+# The built-in ai step: provider-neutral model requests (docs/ai-steps.md).
+add_library(ai STATIC
+        config/AiConfig.hpp
+        ai/AiCommand.cpp
+        ai/AiCommand.hpp
+        ai/ModelClient.cpp
+        ai/ModelClient.hpp
+        ai/OpenAiCompatible.cpp
+        ai/OutputSchema.cpp
+        ai/OutputSchema.hpp
+)
+# OpenSSL: HTTPS through commands/HttpClient.hpp (ModelClient.hpp does not include it).
+target_link_libraries(ai PUBLIC core workflow Boost::url PRIVATE Boost::system OpenSSL::SSL OpenSSL::Crypto)
+
 add_library(agent STATIC
         agent/CommandAgent.cpp
         agent/CommandAgent.hpp
@@ -156,12 +170,13 @@ target_link_libraries(agent PRIVATE OpenSSL::Crypto)
 add_executable(orcha
         main.cpp
 )
-target_link_libraries(orcha PRIVATE agent config)
+target_link_libraries(orcha PRIVATE agent config ai)
 
 target_precompile_headers(core PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 target_precompile_headers(agent PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 target_precompile_headers(workflow PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 target_precompile_headers(config PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
+target_precompile_headers(ai PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 target_precompile_headers(jobs PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 target_precompile_headers(orcha PRIVATE ${CMAKE_SOURCE_DIR}/orcha_pch.hpp)
 # `logger` is a small, dependency-light library; skip PCH there (it's only
@@ -219,8 +234,8 @@ add_executable(test_new_features
 )
 # jobs brings workflow/core/nlohmann_json/sqlite transitively; config brings yaml-cpp;
 # agent brings the HTTP server (Boost.Beast) for the shutdown tests.
-target_link_libraries(test_new_features PRIVATE agent config OpenSSL::Crypto   # agent brings jobs; OpenSSL signs test uploads
-        Boost::url OpenSSL::SSL)   # commands/HttpClient.hpp (limit tests)
+target_link_libraries(test_new_features PRIVATE agent config ai OpenSSL::Crypto   # agent brings jobs; ai brings Boost::url; OpenSSL signs test uploads
+        OpenSSL::SSL)   # commands/HttpClient.hpp (limit tests)
 # Lets tests read checked-in files (e.g. orcha.yaml.example).
 target_compile_definitions(test_new_features PRIVATE ORCHA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 

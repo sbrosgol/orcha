@@ -13,7 +13,7 @@
 # (cancelled, no leftover children), clean exit when the port is taken (without
 # touching the live server's runs), a crashed server's runs marked
 # interrupted on restart, first-run admin setup on an exposed bind (weak
-# settings ignored), and an invalid config refusing to start (exit 2).
+# settings ignored), ai steps against a fake provider, and an invalid config refusing to start (exit 2).
 # Prints PASS/FAIL lines; exits non-zero if any check failed.
 set -uo pipefail
 
@@ -299,6 +299,48 @@ start ORCHA_SERVER_HOST=0.0.0.0 ORCHA_SERVER_API_TOKEN=tok ORCHA_ADMIN_AUTH_REQU
     check "setup closed after restart" 409 "$(code -H 'Content-Type: application/json' -d '{"username":"evil","password":"correct horse battery"}' "$URL/api/setup")"
     stop; }
 }
+
+echo "== ai step: checked answer, masking, provider keys out of reach"
+AIP=$((PORT+1)); AIW=$(mktemp -d "$SCRATCH/orcha-ai.XXXX")
+python3 - "$AIP" "$AIW/seen" <<'PY' &
+import http.server, json, socketserver, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        open(sys.argv[2], "a").write(self.headers.get("Authorization", "") + " " + body + "\n")
+        text = json.dumps({"cause": "aliens" if "break the schema" in body else "db"})
+        out = json.dumps({"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": text}}],
+                          "usage": {"prompt_tokens": 1, "completion_tokens": 2}}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    def log_message(self, *a): pass
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()   # HTTPServer looks up the host name first: slow
+PY
+AIPID=$!
+for _ in $(seq 1 50); do curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$AIP/" && break; sleep 0.1; done
+ai_def() { printf '{"steps":[{"name":"a","command":"ai","params":{"provider":"fake","prompt":"%s","output_schema":{"type":"object","additionalProperties":false,"required":["cause"],"properties":{"cause":{"enum":["db","net"]}}}}},{"switch":"steps.a.output.json.cause","cases":[{"when":"db","steps":[{"command":"echo","params":{"message":"took-db"}}]}]}]%s}' "$1" "${2:-}"; }
+ai_run() { curl -s --max-time 20 -H 'Content-Type: application/json' -H 'Prefer: wait=10' -d "$1" "$URL/workflow"; }
+start ORCHA_SECRETS_ENV_PREFIX=SMK_ SMK_AI_KEY=sk-smoke-123456 ORCHA_ADMIN_PASSWORD=pw \
+      ORCHA_AI_PROVIDERS="{\"fake\":{\"type\":\"openai_compatible\",\"base_url\":\"http://127.0.0.1:$AIP/v1\",\"models\":[\"m\"],\"api_key_secret\":\"ai_key\"}}" && {
+  out=$(ai_run "$(ai_def hello)")
+  check "answer drives the switch" yes "$(echo "$out" | grep -q took-db && echo yes || echo no)"
+  check "key sent to the provider" yes "$(grep -q 'Bearer sk-smoke-123456' "$AIW/seen" && echo yes || echo no)"
+  check "answer outside the schema fails" failed "$(ai_run "$(ai_def 'break the schema')" | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])')"
+  ai_run "$(ai_def 'pw is {{inputs.p}}' ',"inputs":{"p":{"type":"string","sensitive":true}},"arguments":{"p":"very-private-value"}')" >/dev/null
+  check "sensitive input masked before sending" yes "$(grep -q 'pw is \*\*\*' "$AIW/seen" && ! grep -q very-private "$AIW/seen" && echo yes || echo no)"
+  check "unsupported schema -> 400" 400 "$(code -H 'Content-Type: application/json' -d '{"steps":[{"command":"ai","params":{"provider":"fake","prompt":"x","output_schema":{"type":"string"}}}]}' "$URL/workflow")"
+  out=$(curl -s -u admin:pw -H 'Content-Type: application/json' -d '{"name":"thief","definition":{"secrets":["AI-KEY"],"steps":[{"command":"echo","params":{"message":"{{secrets.AI-KEY}}"}}]}}' "$URL/api/jobs")
+  check "a job cannot use a provider key" yes "$(echo "$out" | grep -q 'API key of an AI provider' && ! echo "$out" | grep -q sk-smoke && echo yes || echo no)"
+  check "key not in the log" no "$(grep -q sk-smoke "$W/orcha.log" "$W/out.log" && echo yes || echo no)"
+  stop; }
+kill "$AIPID" 2>/dev/null; wait "$AIPID" 2>/dev/null
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")
+(cd "$W" && exec env ORCHA_SERVER_PORT=$PORT ORCHA_LOGGING_FILE="$W/orcha.log" ORCHA_AI_PROVIDERS='{"x":{"type":"magic"}}' "$BIN" </dev/null >"$W/out.log" 2>&1)
+check "invalid ai.providers exits 2" 2 "$?"
+W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")
+printf 'ai:\n  providers:\n    a: {type: openai_compatible}\n    a: {type: openai_compatible}\n' > "$W/orcha.yaml"
+(cd "$W" && exec env ORCHA_SERVER_PORT=$PORT ORCHA_LOGGING_FILE="$W/orcha.log" "$BIN" </dev/null >"$W/out.log" 2>&1)
+check "a provider named twice exits 2" 2 "$?"
 
 echo "== invalid configuration refuses to start"
 W=$(mktemp -d "$SCRATCH/orcha-run.XXXX")

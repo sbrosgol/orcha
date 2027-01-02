@@ -56,9 +56,16 @@ namespace Orcha::Jobs {
         /// The engine's concurrency and loop limits, checked when a definition is saved or submitted.
         void set_definition_limits(const Workflow::DefinitionLimits& limits) { definition_limits_ = limits; }
 
-        /// Why @p definition exceeds the server's limits (a 400), or nothing.
+        /// A further check of a definition that is saved or submitted (the
+        /// `ai` steps'); set before the service is used.
+        using DefinitionCheck = std::function<std::optional<std::string>(const Workflow::WorkflowDefinition&)>;
+        void set_definition_check(DefinitionCheck check) { definition_check_ = std::move(check); }
+
+        /// Why @p definition exceeds the server's limits or fails the
+        /// definition check (a 400), or nothing.
         [[nodiscard]] std::optional<std::string> limits_error(const Workflow::WorkflowDefinition& definition) const {
-            return Workflow::definition_limits_error(definition.steps, definition_limits_);
+            if (auto error = Workflow::definition_limits_error(definition.steps, definition_limits_)) return error;
+            return definition_check_ ? definition_check_(definition) : std::nullopt;
         }
 
         /**
@@ -214,7 +221,10 @@ namespace Orcha::Jobs {
             std::vector<InvalidJob> out;
             for (const auto& job : store_->list_jobs()) {
                 try {
-                    if (auto error = schedule_error(job, Workflow::WorkflowDefinition::from_json(job.definition))) {
+                    const auto definition = Workflow::WorkflowDefinition::from_json(job.definition);
+                    if (auto error = limits_error(definition)) {
+                        out.push_back({job.id, job.name, *error});
+                    } else if (auto error = schedule_error(job, definition)) {
                         out.push_back({job.id, job.name, *error, true});
                     }
                 } catch (const std::exception& ex) {
@@ -248,6 +258,7 @@ namespace Orcha::Jobs {
         std::stop_token shutdown_;
         std::size_t max_argument_bytes_ = 1024 * 1024;
         Workflow::DefinitionLimits definition_limits_;
+        DefinitionCheck definition_check_;
     };
 
 } // namespace Orcha::Jobs

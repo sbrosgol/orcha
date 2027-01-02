@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "AiStepTests.hpp"
 #include "../config/ConfigValidator.hpp"
 #include <sstream>
 #include "../config/YamlConfiguration.hpp"
@@ -335,6 +336,7 @@ server:
         run_composite_tests();
         run_try_tests();
         run_loop_tests();
+        run_ai_step_tests();
 
         // Async runs
         run_run_queue_tests();

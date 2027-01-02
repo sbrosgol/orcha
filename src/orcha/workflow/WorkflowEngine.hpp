@@ -104,12 +104,16 @@ namespace Orcha::Workflow {
 
         /// resolve() with results found through @p lookup (a nested
         /// activity's scope, docs/wf-phase2-composite-activities.md §4.3).
+        /// @param json_text Objects and lists inside text become JSON, with
+        ///        the run's secrets masked (Core::kJsonTextParams), instead
+        ///        of "<non-scalar>".
         [[nodiscard]] static Orcha::Json resolve(
             const Orcha::Json& input,
             const Lookup& lookup,
             const Orcha::Json& inputs,
             bool typed_steps,
-            const Orcha::Json& secrets);
+            const Orcha::Json& secrets,
+            bool json_text = false);
 
         /// The value at a dotted field path (".a.b") under @p output; null
         /// when a field is missing.
@@ -122,7 +126,8 @@ namespace Orcha::Workflow {
             const std::string& input,
             const Lookup& lookup,
             const Orcha::Json& inputs,
-            const Orcha::Json& secrets);
+            const Orcha::Json& secrets,
+            bool json_text);
 
         static void collect_references(const Orcha::Json& input, References& out);
 

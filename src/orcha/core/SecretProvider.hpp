@@ -162,4 +162,34 @@ namespace Orcha::Core {
         std::vector<std::shared_ptr<const ISecretProvider>> providers_;
     };
 
+    /// Another provider without the names the server keeps for itself (AI
+    /// provider keys): a workflow that lists one fails instead of reading it.
+    /// Names are compared as EnvSecretProvider maps them, so another spelling
+    /// of the same variable (or file, where case does not count) is refused too.
+    class ReservedSecretProvider final : public ISecretProvider {
+    public:
+        ReservedSecretProvider(std::shared_ptr<const ISecretProvider> inner, const std::vector<std::string>& reserved)
+            : inner_(std::move(inner)) {
+            for (const auto& name : reserved) reserved_.push_back(EnvSecretProvider::variable_for("", name));
+        }
+
+        [[nodiscard]] std::optional<std::string> get(std::string_view name) const override {
+            if (is_reserved(name)) {
+                throw SecretReadError("it is an API key of an AI provider (ai.providers), which workflows may not read");
+            }
+            return inner_->get(name);
+        }
+
+        [[nodiscard]] bool is_reserved(std::string_view name) const {
+            return std::find(reserved_.begin(), reserved_.end(), EnvSecretProvider::variable_for("", name)) !=
+                   reserved_.end();
+        }
+
+        [[nodiscard]] std::string describe() const override { return inner_->describe(); }
+
+    private:
+        std::shared_ptr<const ISecretProvider> inner_;
+        std::vector<std::string> reserved_;
+    };
+
 } // namespace Orcha::Core

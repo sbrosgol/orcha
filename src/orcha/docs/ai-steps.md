@@ -1,6 +1,7 @@
 # AI steps: `ai` and `agent`, on any provider
 
-Status: **accepted 2027-01-02** (all four decisions in section 10).
+Status: **accepted 2027-01-02** (all four decisions in section 10). Slice 1 (the
+`ai` step with `openai_compatible`) is built; the README describes it.
 Nothing is built yet; the slices are in section 8.
 Roadmap: the AI track of `.claude/skills/wf-roadmap/SKILL.md` (AI 1 and AI 3).
 
@@ -138,6 +139,11 @@ key. They come later (roadmap AI 1b).
 needs an `extra_hosts` entry). Context size can't be set per request; it
 belongs to the model (`PARAMETER num_ctx` in a Modelfile,
 [Ollama](https://docs.ollama.com/api/openai-compatibility)).
+
+**Known limits.** All `ai` steps share one circuit breaker, so a failing provider
+can block a healthy one in workflows that turn it on. A cancel or deadline waits
+for a DNS lookup that is already running, as the operating system offers no way
+to stop one.
 
 ## 4. The `ai` step
 
@@ -303,5 +309,5 @@ agents get jobs that change things.
 1. **Agent tools are saved jobs only**, not plain commands.
 2. **Three adapters**, with OpenAI on Responses.
 3. **Secrets are masked before anything is sent**, to local providers too.
-  
+
 4. **Defaults:** 10 turns, 100000 tokens per agent, 500000 per run.
