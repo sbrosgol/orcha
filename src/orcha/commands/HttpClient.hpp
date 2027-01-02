@@ -41,7 +41,13 @@
 #include <utility>
 #include <vector>
 
-namespace Orcha::Http {
+// Hidden: each binary uses its own copy. Exported, a plugin's calls would bind to
+// the server's copy on macOS, which breaks a plugin built from another version.
+#if defined(_MSC_VER)
+namespace Orcha { namespace Http {
+#else
+namespace Orcha { namespace Http __attribute__((visibility("hidden"))) {
+#endif
 
     namespace beast = boost::beast;
     namespace http  = boost::beast::http;
@@ -153,6 +159,16 @@ namespace Orcha::Http {
             using Clock = std::chrono::steady_clock;
             enum class Abort { None, Inactivity, Deadline, Cancelled };
 
+            // Checked before each operation too: a body that arrives in small
+            // pieces is many short operations, none of which reaches the
+            // check in the loop below.
+            if (req.stop.stop_requested()) {
+                throw Cancelled(std::string("HTTP request cancelled during ") + what);
+            }
+            if (req.deadline && Clock::now() >= *req.deadline) {
+                throw std::runtime_error(std::string("HTTP request timed out during ") + what);
+            }
+
             bool done = false;
             beast::error_code result;
             start(std::function<void(beast::error_code)>(
@@ -167,7 +183,14 @@ namespace Orcha::Http {
             ioc.restart();
             while (!done) {
                 ioc.run_for(std::chrono::milliseconds(50));
-                if (done || abort != Abort::None) {
+                if (done) {
+                    continue;
+                }
+                if (abort != Abort::None) {
+                    // A write or handshake is several operations in a row: one
+                    // that had just finished when cancel() was called starts
+                    // the next all the same.
+                    cancel();
                     continue;
                 }
                 if (req.stop.stop_requested()) {
@@ -222,7 +245,7 @@ namespace Orcha::Http {
         /// the response. Throws on transport/TLS errors, timeout or cancellation.
         inline Response perform_once(const Request& req, const urls::url_view& u) {
             const bool is_https = (u.scheme_id() == urls::scheme::https);
-            const std::string host(u.host());
+            const std::string host(u.host_address());   // an IPv6 address without its brackets
             std::string port = std::string(u.port());
             if (port.empty()) port = is_https ? "443" : "80";
 
@@ -396,4 +419,4 @@ namespace Orcha::Http {
         return perform(req);
     }
 
-} // namespace Orcha::Http
+} } // namespace Orcha::Http
