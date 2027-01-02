@@ -105,6 +105,24 @@ automation calling `POST /workflow`, not the admin login.
 > The job database is now readable by the server's user only (`0600`) and the
 > log by its user and group (`0640`); existing files are changed at startup. A
 > backup or log collector running as another user needs that group, or root.
+>
+> **Change your credentials after this upgrade.** Before it, any `shell_exec`
+> step, including one submitted with only the API token, could read the
+> server's environment, and any user of the host could read the job database
+> and the log. Once the new version is running, change:
+>
+> - the admin password and API token, if set through `ORCHA_ADMIN_PASSWORD` and
+>   `ORCHA_SERVER_API_TOKEN`;
+> - workflow secrets supplied through `secrets.env_prefix`;
+> - any other credential in the server's environment, such as cloud keys.
+>
+> Steps can still read the server's files (see "This is not a sandbox" below):
+> those in `secrets.directory`, `orcha.yaml` and the admin account file, which
+> holds a password hash. If you do not trust everyone who could run steps,
+> change those credentials too. Replacing the server secret
+> (`<jobs.db_path>.key`) makes the stored inputs and outputs of past runs
+> unreadable, so do that only if you suspect misuse. Values that a step printed
+> can remain in the run history, the logs and backups.
 
 `POST /workflow` executes commands (including `shell_exec`), so it is
 fail-closed: it requires `Authorization: Bearer $ORCHA_SERVER_API_TOKEN`
